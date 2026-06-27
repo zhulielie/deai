@@ -24,7 +24,7 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Topic :: Software Development",
 ]
-dependencies = []
+dependencies = ["python-docx>=1.1.2"]
 
 [project.optional-dependencies]
 web = ["flask", "openai", "gunicorn>=21.0.0"]
@@ -33,8 +33,8 @@ dev = ["pytest", "black", "mypy"]
 [project.scripts]
 deai = "deai.cli:main"
 
-[tool.setuptools]
-packages = ["deai"]
+[tool.setuptools.packages.find]
+include = ["deai*"]
 
 [project.urls]
 Homepage = "https://github.com/zhulielie/deai"

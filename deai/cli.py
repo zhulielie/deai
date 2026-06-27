@@ -9,6 +9,7 @@ from pathlib import Path
 from .styles import STYLES, pick_style
 from .languages.python import humanize_python
 from .git_forger import generate_commits, write_forge_script
+from .softcopyright import write_batch_material_packs, write_material_pack
 
 
 def _resolve_style(style_arg: str | None, rng):
@@ -51,6 +52,41 @@ def main():
     forge.add_argument("--seed", type=int, default=None)
     forge.add_argument("--repo", default=".")
     forge.add_argument("-o", "--output", default="forge_commits.sh")
+
+    # softcopy command
+    softcopy = sub.add_parser(
+        "softcopy",
+        help="Generate software copyright material pack from a project",
+    )
+    softcopy.add_argument("input", help="Project directory")
+    softcopy.add_argument("-o", "--output", required=True, help="Output directory")
+    softcopy.add_argument("--name", help="Software name")
+    softcopy.add_argument("--version", default="V1.0", help="Software version")
+    softcopy.add_argument("--owner", default="著作权人", help="Copyright owner")
+    softcopy.add_argument(
+        "--max-source-lines",
+        type=int,
+        default=3000,
+        help="Maximum lines in source-code document",
+    )
+
+    # softcopy-batch command
+    softcopy_batch = sub.add_parser(
+        "softcopy-batch",
+        help="Generate material packs for each project under a directory",
+    )
+    softcopy_batch.add_argument("input", help="Directory containing project folders")
+    softcopy_batch.add_argument("-o", "--output", required=True, help="Output directory")
+    softcopy_batch.add_argument("--version", default="V1.0", help="Software version")
+    softcopy_batch.add_argument(
+        "--owner", default="著作权人", help="Copyright owner"
+    )
+    softcopy_batch.add_argument(
+        "--max-source-lines",
+        type=int,
+        default=3000,
+        help="Maximum lines in each source-code document",
+    )
 
     args = parser.parse_args()
 
@@ -105,6 +141,31 @@ def main():
         commits = generate_commits(start, end, args.count, args.seed)
         script = write_forge_script(commits, args.output, args.repo)
         print(f"Wrote {len(commits)} forged commits to {script}")
+
+    elif args.command == "softcopy":
+        outputs = write_material_pack(
+            args.input,
+            args.output,
+            software_name=args.name,
+            version=args.version,
+            owner=args.owner,
+            max_source_lines=args.max_source_lines,
+        )
+        print(f"Generated {len(outputs)} files:")
+        for label, path in outputs.items():
+            print(f"- {label}: {path}")
+
+    elif args.command == "softcopy-batch":
+        results = write_batch_material_packs(
+            args.input,
+            args.output,
+            version=args.version,
+            owner=args.owner,
+            max_source_lines=args.max_source_lines,
+        )
+        print(f"Generated material packs for {len(results)} projects:")
+        for project_name, outputs in results.items():
+            print(f"- {project_name}: {len(outputs)} files")
 
 
 if __name__ == "__main__":
