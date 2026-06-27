@@ -25,7 +25,7 @@ def _resolve_style(style_arg: str | None, rng):
 def main():
     parser = argparse.ArgumentParser(
         prog="deai",
-        description="Make AI-generated code look hand-written.",
+        description="Generate project documentation and software copyright material packs.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -45,7 +45,7 @@ def main():
     )
 
     # git forge command
-    forge = sub.add_parser("forge-git", help="Generate realistic git commit history")
+    forge = sub.add_parser("forge-git", help="Legacy: generate a git commit script")
     forge.add_argument("--start", required=True, help="Start date YYYY-MM-DD")
     forge.add_argument("--end", required=True, help="End date YYYY-MM-DD")
     forge.add_argument("--count", type=int, default=30)
@@ -63,6 +63,29 @@ def main():
     softcopy.add_argument("--name", help="Software name")
     softcopy.add_argument("--version", default="V1.0", help="Software version")
     softcopy.add_argument("--owner", default="著作权人", help="Copyright owner")
+    softcopy.add_argument("--completion-date", default="待确认", help="Completion date")
+    softcopy.add_argument("--publish-status", default="未发表", help="Publish status")
+    softcopy.add_argument("--first-publish-date", help="First publish date")
+    softcopy.add_argument(
+        "--development-method", default="独立开发", help="Development method"
+    )
+    softcopy.add_argument(
+        "--rights-acquisition", default="原始取得", help="Rights acquisition"
+    )
+    softcopy.add_argument(
+        "--software-category", default="应用软件", help="Software category"
+    )
+    softcopy.add_argument(
+        "--browser-url",
+        default="http://localhost:5173",
+        help="Browser URL used in screenshots",
+    )
+    softcopy.add_argument(
+        "--login-account", default="admin", help="Default login account"
+    )
+    softcopy.add_argument(
+        "--login-password", default="123456", help="Default login password"
+    )
     softcopy.add_argument(
         "--max-source-lines",
         type=int,
@@ -76,10 +99,40 @@ def main():
         help="Generate material packs for each project under a directory",
     )
     softcopy_batch.add_argument("input", help="Directory containing project folders")
-    softcopy_batch.add_argument("-o", "--output", required=True, help="Output directory")
-    softcopy_batch.add_argument("--version", default="V1.0", help="Software version")
     softcopy_batch.add_argument(
-        "--owner", default="著作权人", help="Copyright owner"
+        "-o", "--output", required=True, help="Output directory"
+    )
+    softcopy_batch.add_argument("--version", default="V1.0", help="Software version")
+    softcopy_batch.add_argument("--owner", default="著作权人", help="Copyright owner")
+    softcopy_batch.add_argument(
+        "--completion-date", default="待确认", help="Completion date"
+    )
+    softcopy_batch.add_argument(
+        "--publish-status", default="未发表", help="Publish status"
+    )
+    softcopy_batch.add_argument("--first-publish-date", help="First publish date")
+    softcopy_batch.add_argument(
+        "--development-method", default="独立开发", help="Development method"
+    )
+    softcopy_batch.add_argument(
+        "--rights-acquisition", default="原始取得", help="Rights acquisition"
+    )
+    softcopy_batch.add_argument(
+        "--software-category", default="应用软件", help="Software category"
+    )
+    softcopy_batch.add_argument(
+        "--browser-url",
+        default="http://localhost:5173",
+        help="Browser URL used in screenshots",
+    )
+    softcopy_batch.add_argument(
+        "--login-account", default="admin", help="Default login account"
+    )
+    softcopy_batch.add_argument(
+        "--login-password", default="123456", help="Default login password"
+    )
+    softcopy_batch.add_argument(
+        "--config", help="JSON config with defaults and per-project metadata"
     )
     softcopy_batch.add_argument(
         "--max-source-lines",
@@ -140,7 +193,7 @@ def main():
         end = datetime.date.fromisoformat(args.end)
         commits = generate_commits(start, end, args.count, args.seed)
         script = write_forge_script(commits, args.output, args.repo)
-        print(f"Wrote {len(commits)} forged commits to {script}")
+        print(f"Wrote {len(commits)} commit entries to {script}")
 
     elif args.command == "softcopy":
         outputs = write_material_pack(
@@ -150,6 +203,15 @@ def main():
             version=args.version,
             owner=args.owner,
             max_source_lines=args.max_source_lines,
+            completion_date=args.completion_date,
+            publish_status=args.publish_status,
+            first_publish_date=args.first_publish_date,
+            development_method=args.development_method,
+            rights_acquisition=args.rights_acquisition,
+            software_category=args.software_category,
+            browser_url=args.browser_url,
+            login_account=args.login_account,
+            login_password=args.login_password,
         )
         print(f"Generated {len(outputs)} files:")
         for label, path in outputs.items():
@@ -162,6 +224,16 @@ def main():
             version=args.version,
             owner=args.owner,
             max_source_lines=args.max_source_lines,
+            completion_date=args.completion_date,
+            publish_status=args.publish_status,
+            first_publish_date=args.first_publish_date,
+            development_method=args.development_method,
+            rights_acquisition=args.rights_acquisition,
+            software_category=args.software_category,
+            browser_url=args.browser_url,
+            login_account=args.login_account,
+            login_password=args.login_password,
+            config=args.config,
         )
         print(f"Generated material packs for {len(results)} projects:")
         for project_name, outputs in results.items():

@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deai"
-version = "0.1.0"
-description = "Style anonymizer for AI-generated code. Pass software copyright AI detection."
+version = "0.1.1"
+description = "Project documentation and software copyright material pack generator."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
 authors = [
     {name = "zhuli", email = "zhuli@example.com"},
 ]
-keywords = ["ai", "code", "obfuscation", "humanize", "copyright", "detection"]
+keywords = ["documentation", "software-copyright", "materials", "docx", "cli"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",

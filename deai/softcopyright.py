@@ -14,14 +14,13 @@ import re
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 from docx import Document
 from docx.enum.table import WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
-
 
 SOURCE_EXTENSIONS = {
     ".py": "Python",
@@ -159,9 +158,40 @@ class CodeMaterial:
     source_files: list[str]
 
 
+@dataclass
+class ProjectMetadata:
+    software_name: str | None = None
+    version: str = "V1.0"
+    owner: str = "著作权人"
+    completion_date: str = "待确认"
+    publish_status: str = "未发表"
+    first_publish_date: str = "未发表"
+    development_method: str = "独立开发"
+    rights_acquisition: str = "原始取得"
+    software_category: str = "应用软件"
+    browser_url: str = "http://localhost:5173"
+    login_account: str = "admin"
+    login_password: str = "123456"
+
+
+@dataclass
+class MaterialConfig:
+    defaults: ProjectMetadata
+    projects: dict[str, ProjectMetadata]
+
+
+@dataclass
+class SubmissionIssue:
+    level: str
+    item: str
+    suggestion: str
+
+
 LINES_PER_PAGE = 50
 CODE_PAGE_LIMIT = 30
-CHINESE_TEXT_PATTERN = re.compile(r"[\u4e00-\u9fff][\u4e00-\u9fffA-Za-z0-9（）()、，。:%#/\- ]{1,32}")
+CHINESE_TEXT_PATTERN = re.compile(
+    r"[\u4e00-\u9fff][\u4e00-\u9fffA-Za-z0-9（）()、，。:%#/\- ]{1,32}"
+)
 
 
 def _is_skipped(path: Path) -> bool:
@@ -196,7 +226,11 @@ def _read_text(path: Path) -> str:
 def _detect_modules(root: Path) -> list[str]:
     details = _detect_module_details(root)
     modules = [
-        f"{item.kind}：{item.title}" if item.title != item.path else f"{item.kind}：{item.path}"
+        (
+            f"{item.kind}：{item.title}"
+            if item.title != item.path
+            else f"{item.kind}：{item.path}"
+        )
         for item in details
     ]
     return modules[:40]
@@ -235,7 +269,11 @@ def _detect_module_details(root: Path) -> list[ModuleInfo]:
         for file in sorted(frontend_views.glob("*.vue")):
             rel = file.relative_to(root).as_posix()
             terms = _extract_visible_terms(_read_text(file))
-            title = "登录页" if file.stem.lower() == "login" else (terms[0] if terms else file.stem)
+            title = (
+                "登录页"
+                if file.stem.lower() == "login"
+                else (terms[0] if terms else file.stem)
+            )
             modules.append(ModuleInfo(title, "前端页面", rel, terms))
 
     if backend_routers.exists():
@@ -288,6 +326,154 @@ def _safe_file_name(name: str) -> str:
     return _safe_dir_name(name).replace(" ", "")
 
 
+def _strip_version_suffix(name: str) -> str:
+    return re.sub(r"\s*[Vv]\d+(?:\.\d+)*\s*$", "", name).strip()
+
+
+def _pick_value(data: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        value = data.get(key)
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _metadata_from_mapping(
+    data: dict[str, Any],
+    fallback: ProjectMetadata | None = None,
+) -> ProjectMetadata:
+    base = fallback or ProjectMetadata()
+    publish_status = str(
+        _pick_value(data, "publish_status", "发表状态") or base.publish_status
+    )
+    first_publish_date = _pick_value(
+        data, "first_publish_date", "首次发表日期", "publish_date"
+    )
+    if not first_publish_date:
+        first_publish_date = (
+            "未发表" if publish_status == "未发表" else base.first_publish_date
+        )
+
+    return ProjectMetadata(
+        software_name=_pick_value(data, "software_name", "name", "软件名称")
+        or base.software_name,
+        version=str(_pick_value(data, "version", "版本号") or base.version),
+        owner=str(_pick_value(data, "owner", "著作权人") or base.owner),
+        completion_date=str(
+            _pick_value(data, "completion_date", "开发完成日期") or base.completion_date
+        ),
+        publish_status=publish_status,
+        first_publish_date=str(first_publish_date),
+        development_method=str(
+            _pick_value(data, "development_method", "开发方式")
+            or base.development_method
+        ),
+        rights_acquisition=str(
+            _pick_value(data, "rights_acquisition", "权利取得方式")
+            or base.rights_acquisition
+        ),
+        software_category=str(
+            _pick_value(data, "software_category", "category", "软件分类")
+            or base.software_category
+        ),
+        browser_url=str(
+            _pick_value(data, "browser_url", "url", "浏览器地址") or base.browser_url
+        ),
+        login_account=str(
+            _pick_value(data, "login_account", "账号", "登录账号") or base.login_account
+        ),
+        login_password=str(
+            _pick_value(data, "login_password", "密码", "登录密码")
+            or base.login_password
+        ),
+    )
+
+
+def load_material_config(
+    path: str | Path,
+    fallback: ProjectMetadata | None = None,
+) -> MaterialConfig:
+    config_path = Path(path).resolve()
+    data = json.loads(config_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("material config must be a JSON object")
+
+    defaults = _metadata_from_mapping(data.get("defaults", {}), fallback)
+    raw_projects = data.get("projects", {})
+    if not isinstance(raw_projects, dict):
+        raise ValueError("material config 'projects' must be a JSON object")
+
+    projects: dict[str, ProjectMetadata] = {}
+    for project_name, project_data in raw_projects.items():
+        if not isinstance(project_data, dict):
+            continue
+        projects[str(project_name)] = _metadata_from_mapping(project_data, defaults)
+
+    return MaterialConfig(defaults=defaults, projects=projects)
+
+
+def _resolve_metadata(
+    root_name: str,
+    metadata: ProjectMetadata | None = None,
+    software_name: str | None = None,
+    version: str = "V1.0",
+    owner: str = "著作权人",
+    completion_date: str = "待确认",
+    publish_status: str = "未发表",
+    first_publish_date: str | None = None,
+    development_method: str = "独立开发",
+    rights_acquisition: str = "原始取得",
+    software_category: str = "应用软件",
+    browser_url: str = "http://localhost:5173",
+    login_account: str = "admin",
+    login_password: str = "123456",
+) -> ProjectMetadata:
+    if metadata is not None:
+        resolved = ProjectMetadata(**asdict(metadata))
+        resolved.software_name = software_name or resolved.software_name or root_name
+        return resolved
+
+    return ProjectMetadata(
+        software_name=software_name or root_name,
+        version=version,
+        owner=owner,
+        completion_date=completion_date,
+        publish_status=publish_status,
+        first_publish_date=first_publish_date
+        or ("未发表" if publish_status == "未发表" else "待确认"),
+        development_method=development_method,
+        rights_acquisition=rights_acquisition,
+        software_category=software_category,
+        browser_url=browser_url,
+        login_account=login_account,
+        login_password=login_password,
+    )
+
+
+def _metadata_for_project(
+    project: Path,
+    config: MaterialConfig,
+) -> ProjectMetadata:
+    candidates = [
+        project.name,
+        _strip_version_suffix(project.name),
+        _safe_dir_name(project.name),
+    ]
+    for candidate in candidates:
+        if candidate in config.projects:
+            metadata = ProjectMetadata(**asdict(config.projects[candidate]))
+            metadata.software_name = metadata.software_name or _strip_version_suffix(
+                project.name
+            )
+            return metadata
+
+    metadata = ProjectMetadata(**asdict(config.defaults))
+    metadata.software_name = metadata.software_name or _strip_version_suffix(
+        project.name
+    )
+    return metadata
+
+
 def scan_project(root: str | Path, project_name: str | None = None) -> ProjectScan:
     root_path = Path(root).resolve()
     files: list[FileStat] = []
@@ -338,11 +524,20 @@ def _code_material_rank(file_stat: FileStat) -> tuple[int, str]:
 
     if lower_path.startswith("backend/services/"):
         return (10, path)
-    if lower_path.startswith("backend/routers/") and name not in CODE_MATERIAL_LOW_PRIORITY_FILENAMES:
+    if (
+        lower_path.startswith("backend/routers/")
+        and name not in CODE_MATERIAL_LOW_PRIORITY_FILENAMES
+    ):
         return (20, path)
-    if lower_path.startswith("frontend/src/views/") and name not in CODE_MATERIAL_LOW_PRIORITY_FILENAMES:
+    if (
+        lower_path.startswith("frontend/src/views/")
+        and name not in CODE_MATERIAL_LOW_PRIORITY_FILENAMES
+    ):
         return (30, path)
-    if lower_path.startswith("frontend/src/components/") and name not in CODE_MATERIAL_LOW_PRIORITY_FILENAMES:
+    if (
+        lower_path.startswith("frontend/src/components/")
+        and name not in CODE_MATERIAL_LOW_PRIORITY_FILENAMES
+    ):
         return (50, path)
     if name in CODE_MATERIAL_LOW_PRIORITY_FILENAMES:
         return (90, path)
@@ -457,11 +652,15 @@ def build_source_document(
     else:
         head = max_lines // 2
         tail = max_lines - head
-        selected = lines[:head] + [
-            "",
-            "# ===== 中间源码省略：保留首尾连续源码用于登记材料 =====",
-            "",
-        ] + lines[-tail:]
+        selected = (
+            lines[:head]
+            + [
+                "",
+                "# ===== 中间源码省略：保留首尾连续源码用于登记材料 =====",
+                "",
+            ]
+            + lines[-tail:]
+        )
 
     header = [
         f"软件名称：{scan.project_name}",
@@ -503,12 +702,7 @@ def _set_base_page(document: Document) -> None:
 
 
 def _clean_inline_markdown(text: str) -> str:
-    return (
-        text.replace("`", "")
-        .replace("**", "")
-        .replace("__", "")
-        .replace("<br>", "")
-    )
+    return text.replace("`", "").replace("**", "").replace("__", "").replace("<br>", "")
 
 
 def _add_paragraph(
@@ -684,17 +878,27 @@ def _write_code_docx(
     document.save(path)
 
 
-def build_software_description(scan: ProjectScan, version: str, owner: str) -> str:
-    modules = "\n".join(_describe_module(item) for item in scan.module_details) or "- 核心业务模块"
-    entrypoints = "\n".join(f"- `{item}`" for item in scan.entrypoints) or "- 见项目根目录"
-    language_rows = "\n".join(f"| {lang} | {lines} |" for lang, lines in scan.languages.items())
+def build_software_description(scan: ProjectScan, metadata: ProjectMetadata) -> str:
+    modules = (
+        "\n".join(_describe_module(item) for item in scan.module_details)
+        or "- 核心业务模块"
+    )
+    entrypoints = (
+        "\n".join(f"- `{item}`" for item in scan.entrypoints) or "- 见项目根目录"
+    )
+    language_rows = "\n".join(
+        f"| {lang} | {lines} |" for lang, lines in scan.languages.items()
+    )
     return f"""# {scan.project_name} 软件说明书
 
 ## 一、软件基本信息
 
 - 软件名称：{scan.project_name}
-- 版本号：{version}
-- 著作权人：{owner}
+- 版本号：{metadata.version}
+- 软件分类：{metadata.software_category}
+- 著作权人：{metadata.owner}
+- 权利取得方式：{metadata.rights_acquisition}
+- 开发方式：{metadata.development_method}
 
 ## 二、软件概述
 
@@ -721,6 +925,7 @@ def build_software_description(scan: ProjectScan, version: str, owner: str) -> s
 - 前端：Node.js、Vite/Vue 项目可执行 `npm install` 与 `npm run dev`
 - 后端：Python 3.10+ 项目可执行 `pip install -r requirements.txt` 与 `python main.py`
 - 数据库：SQLite 或项目内置演示数据
+- 访问地址：{metadata.browser_url}
 
 ## 六、创新点说明
 
@@ -734,64 +939,12 @@ def _describe_module(module: ModuleInfo) -> str:
     return f"- {module.kind}：{module.title}（{module.path}）{suffix}"
 
 
-def _module_operation_paragraph(module: ModuleInfo) -> str:
-    visible = "、".join(module.visible_terms[:8]) or "业务数据、操作按钮和结果区域"
-    title = module.title
-    page_name = title.split("（", 1)[0]
-
-    if (
-        "登录" in title
-        or "Login" in title
-        or any(term in visible for term in ("请输入用户名", "请输入密码", "默认账号"))
-    ):
-        return (
-            f"打开系统访问地址后，页面显示{visible}等内容。用户输入管理员账号和密码后点击登录，"
-            "验证通过后进入首页；如账号或密码填写错误，页面会停留在登录界面并提示重新输入。"
-        )
-    elif "仪表盘" in title or "Dashboard" in title or "首页" in title:
-        return (
-            f"{page_name}用于查看系统运行后的总体情况。页面展示{visible}等信息，"
-            "操作人员通常先在此确认数据数量、分析结果和图表分布，再进入具体模块处理明细数据。"
-        )
-    elif "设置" in title or "Settings" in title:
-        return (
-            f"{page_name}用于维护系统基础参数。页面中可以看到{visible}等项目，"
-            "用户按需要修改配置后保存，后续数据分析、展示或报告生成会按照新的配置执行。"
-        )
-    elif "报告" in title or "Report" in title:
-        return (
-            f"{page_name}用于管理系统生成的结果文档。页面列出{visible}等字段，"
-            "用户可以按报告名称或生成时间查找记录，查看报告内容，并将需要归档的报告导出保存。"
-        )
-    elif "回答" in title:
-        return (
-            f"{page_name}用于维护待分析的 AI 回答数据。页面提供{visible}等内容，"
-            "用户可以按平台或关键词筛选记录，也可以导入新的回答文本，为后续来源分析准备基础数据。"
-        )
-    elif "高价值" in title or "排名" in title:
-        return (
-            f"{page_name}用于查看引用来源的权重排序。页面展示{visible}等内容，"
-            "用户可以刷新排名，比较不同来源的平均权重、匹配次数和权威等级，从而判断哪些来源更值得优先关注。"
-        )
-    elif "来源分析" in title:
-        return (
-            f"{page_name}用于对 AI 回答执行引用来源匹配。页面展示{visible}等内容，"
-            "用户选择需要分析的回答后点击分析，系统会计算关键词分、语义分、位置分和最终权重，并在结果区展示匹配来源。"
-        )
-    elif "引用来源" in title or "来源库" in title:
-        return (
-            f"{page_name}用于维护可被匹配的来源数据。页面包含{visible}等内容，"
-            "用户可以查看来源名称、类型和权威等级，按需要补充或调整来源信息，供后续分析任务调用。"
-        )
-
-    return (
-        f"{page_name}页面提供{visible}等内容。用户进入页面后，可按照页面条件查询和筛选记录，"
-        "也可以通过页面按钮完成录入、分析、刷新或导出操作。处理完成后，最新结果会在列表、标签、图表或提示信息中显示。"
-    )
-
-
 def _manual_feature_summary(scan: ProjectScan) -> str:
-    front_modules = [item.title.split("（", 1)[0] for item in scan.module_details if item.kind == "前端页面"]
+    front_modules = [
+        item.title.split("（", 1)[0]
+        for item in scan.module_details
+        if item.kind == "前端页面"
+    ]
     if not front_modules:
         return "系统提供登录、首页、数据管理、结果分析、报告查看和系统设置等常用功能。"
     names = "、".join(front_modules[:8])
@@ -802,7 +955,10 @@ def _manual_feature_summary(scan: ProjectScan) -> str:
 
 
 def _startup_text(scan: ProjectScan) -> str:
-    if "frontend/package.json" in scan.entrypoints and "backend/main.py" in scan.entrypoints:
+    if (
+        "frontend/package.json" in scan.entrypoints
+        and "backend/main.py" in scan.entrypoints
+    ):
         return (
             "部署时先启动后端服务，再启动前端页面服务。后端启动后会初始化本地演示数据，"
             "前端启动后通过浏览器访问系统地址即可进入登录页。"
@@ -810,14 +966,85 @@ def _startup_text(scan: ProjectScan) -> str:
     return "部署时根据项目说明启动服务，启动完成后通过浏览器或对应客户端进入系统。"
 
 
-def build_operation_manual(scan: ProjectScan, version: str) -> str:
+def _startup_steps(scan: ProjectScan, metadata: ProjectMetadata) -> str:
+    if (
+        "frontend/package.json" in scan.entrypoints
+        and "backend/main.py" in scan.entrypoints
+    ):
+        return f"""1. 打开命令行窗口，进入项目后端目录 `backend`。
+2. 首次运行时安装后端依赖，确认 Python 版本不低于 3.10。
+3. 执行 `python main.py` 启动后端服务，观察窗口中是否出现服务启动成功信息。
+4. 新开一个命令行窗口，进入项目前端目录 `frontend`。
+5. 首次运行时执行 `npm install` 安装前端依赖。
+6. 执行 `npm run dev` 启动前端页面服务。
+7. 打开浏览器访问 `{metadata.browser_url}`，页面进入系统登录界面。"""
+    return f"""1. 按项目 README 或部署说明启动软件运行环境。
+2. 确认控制台或服务窗口未出现启动错误。
+3. 打开浏览器或客户端访问 `{metadata.browser_url}`。
+4. 若页面无法打开，检查服务端口、访问地址和本地防火墙设置。"""
+
+
+def _module_operation_steps(module: ModuleInfo) -> str:
+    title = module.title
+    visible = (
+        "、".join(module.visible_terms[:6]) or "查询条件、列表数据、操作按钮和结果区域"
+    )
+
+    if "登录" in title or "Login" in title:
+        return (
+            f"进入登录页后，先确认页面显示{visible}。在用户名输入框填写账号，在密码输入框填写密码，"
+            "点击登录按钮。验证成功后系统跳转到首页；验证失败时页面会提示重新输入，用户应检查账号、密码或服务状态。"
+        )
+    if "仪表盘" in title or "Dashboard" in title or "首页" in title:
+        return (
+            f"进入{title}后，用户可以查看{visible}。该页面用于快速判断系统当前数据量、任务状态、"
+            "趋势图和业务统计是否正常。截图时应保留顶部标题、左侧菜单和主要统计区域。"
+        )
+    if "设置" in title or "Settings" in title:
+        return (
+            f"进入{title}后，用户可以查看和维护{visible}。修改参数前应确认字段含义，修改完成后点击保存，"
+            "系统会把新的配置用于后续统计、分析、报告或展示流程。"
+        )
+    if "报告" in title or "Report" in title:
+        return (
+            f"进入{title}后，用户可以按名称、时间或状态查看报告记录。页面显示{visible}，"
+            "用户可打开报告详情，核对分析结果，并在需要归档时执行导出操作。"
+        )
+    if any(key in title for key in ("任务", "监测", "分析", "评估", "排名", "对比")):
+        return (
+            f"进入{title}后，用户先查看已有记录和筛选条件，再按页面提示选择对象、时间范围或分析参数。"
+            f"点击执行、分析、刷新或生成按钮后，系统根据内置规则计算结果，并在{visible}中展示处理状态和结果。"
+        )
+    return (
+        f"进入{title}后，页面展示{visible}。用户可以根据列表字段查看已有数据，通过新增、编辑、删除、"
+        "查询或导出等按钮完成日常维护。完成操作后，应确认页面提示成功且列表数据同步更新。"
+    )
+
+
+def _manual_module_sections(modules: list[ModuleInfo]) -> str:
+    sections: list[str] = []
+    for index, module in enumerate(modules[:12], start=1):
+        sections.append(f"""### {index}. {module.title}
+
+{_module_operation_steps(module)}
+
+操作步骤：
+
+1. 在左侧菜单或页面入口点击“{module.title}”。
+2. 查看页面标题、查询条件、列表或图表区域是否加载完整。
+3. 根据业务需要输入查询条件或选择演示数据。
+4. 点击页面中的主要操作按钮，等待系统返回结果。
+5. 核对结果区域、提示信息和列表变化，确认本次操作完成。
+
+截图建议：截取完整浏览器窗口，保留地址栏、页面标题、左侧菜单和当前页面主要数据区。""")
+    return "\n\n".join(sections)
+
+
+def build_operation_manual(scan: ProjectScan, metadata: ProjectMetadata) -> str:
     user_modules = [
         item for item in scan.module_details if item.kind == "前端页面"
     ] or scan.module_details[:12]
-    module_steps = "\n".join(
-        f"### {index}. {module.title}\n\n{_module_operation_paragraph(module)}\n"
-        for index, module in enumerate(user_modules[:12], start=1)
-    )
+    module_steps = _manual_module_sections(user_modules)
     return f"""# {scan.project_name} 操作手册
 
 ## 一、相关文档
@@ -830,46 +1057,76 @@ def build_operation_manual(scan: ProjectScan, version: str) -> str:
 
 ## 二、软件版本
 
-{scan.project_name} {version}
+{scan.project_name} {metadata.version}
 
 ## 三、启动方式
 
 {_startup_text(scan)}
 
-## 四、登录方式
+## 四、运行环境
 
-系统默认管理员账号为 admin，默认密码为 123456。用户打开登录页后输入账号密码并点击登录，验证通过后进入首页。
+本系统适用于普通办公电脑或本地服务器环境。推荐使用 Windows 10/11、macOS 或主流 Linux 系统运行，后端环境为 Python 3.10 及以上版本，前端环境为 Node.js 与现代浏览器。系统默认使用本地数据库或项目内置演示数据，便于在本地完成演示、验收和材料截图。
 
-## 五、常用操作流程
+## 五、启动步骤
+
+{_startup_steps(scan, metadata)}
+
+## 六、登录方式
+
+系统默认管理员账号为 {metadata.login_account}，默认密码为 {metadata.login_password}。用户打开登录页后输入账号密码并点击登录，验证通过后进入首页。若页面长时间无响应，应先确认后端服务是否正常运行，再确认前端访问地址和端口是否填写正确。
+
+## 七、常用操作流程
 
 {_manual_feature_summary(scan)}
 
 通常操作时，用户先登录系统，在首页查看整体数据情况；随后进入数据维护页面补充或查看演示数据；再进入分析页面执行计算、匹配、评估或生成任务；最后在报告页面查看结果并导出归档。需要调整参数时，可进入系统设置页面修改配置。
 
-## 六、功能操作说明
+完整流程可按以下顺序进行：
+
+1. 打开登录页，输入管理员账号和密码。
+2. 进入首页，确认统计卡片、图表和菜单正常显示。
+3. 进入数据维护类页面，查看系统内置演示数据。
+4. 进入任务或分析页面，选择演示对象并执行分析。
+5. 进入结果或报告页面，查看生成结果并导出归档。
+6. 进入系统设置页面，检查软件名称、默认参数和阈值配置。
+
+## 八、功能操作说明
 
 {module_steps}
-## 七、常见问题
 
-如果页面没有数据，先确认后端服务已启动并完成演示数据初始化。如果登录失败，检查账号和密码是否输入正确。如果图表区域为空，可以刷新页面，或回到对应业务页面重新执行分析任务。
+## 九、截图插入说明
 
-## 八、验收检查
+操作手册中建议在登录页、首页、核心业务页面、分析结果页面、报告页面和系统设置页面后插入对应截图。网页类软件截图应保留浏览器地址栏、页面标题、左侧菜单和主要内容区域，不建议只截取页面中间的一小块。截图中如出现软件名称、版本号、日期、账号或主体名称，应与申请表、说明书和代码材料保持一致。
+
+## 十、常见问题
+
+1. 页面无法打开：检查前端服务是否启动，访问地址是否为 `{metadata.browser_url}`，端口是否被其他程序占用。
+2. 登录失败：确认账号为 `{metadata.login_account}`，密码填写正确，并确认后端服务正在运行。
+3. 首页没有统计数据：刷新页面，或重新启动后端服务，等待演示数据初始化完成。
+4. 图表区域为空：确认当前页面有演示数据，必要时先进入数据维护页面补充记录。
+5. 分析任务无结果：检查是否选择了有效对象、时间范围或分析参数，再重新执行任务。
+6. 报告无法导出：确认报告记录已生成，浏览器未拦截下载，并检查本地下载目录。
+7. 截图页面信息不一致：重新核对软件名称、版本号和浏览器地址，必要时先修改系统设置后再截图。
+8. Word 转 PDF 后版式变化：先检查字体、页边距和图片尺寸，再导出 PDF。
+
+## 十一、验收检查
 
 1. 登录页可以正常打开，并能使用管理员账号进入系统。
 2. 首页能够显示统计数据、图表或业务概览。
 3. 主要业务页面可以查看演示数据，并能完成查询、分析或报告操作。
 4. 系统设置页面可以查看基础配置。
 5. 前端页面和后端服务能够在本地环境中稳定运行。
+6. 操作手册、截图说明、源代码材料中的软件名称和版本号保持一致。
 """
 
 
-def build_screenshot_checklist(scan: ProjectScan) -> str:
+def build_screenshot_checklist(scan: ProjectScan, metadata: ProjectMetadata) -> str:
     screenshot_modules = [
         item for item in scan.module_details if item.kind == "前端页面"
     ] or scan.module_details[:12]
     module_items = "\n".join(
-        f"- {module.title}：列表页/详情页或分析结果页截图一张。"
-        for module in screenshot_modules
+        f"- {index:02d}-{module.title}.png：列表页、详情页或分析结果页完整浏览器截图一张。"
+        for index, module in enumerate(screenshot_modules, start=1)
     )
     return f"""# {scan.project_name} 截图清单
 
@@ -889,8 +1146,10 @@ def build_screenshot_checklist(scan: ProjectScan) -> str:
 
 ## 截图要求
 
-- 截图中尽量露出浏览器地址或系统标题。
-- 每张截图只展示一个清晰功能点。
+- 网页类软件截图应保留完整浏览器窗口，包含浏览器地址栏。
+- 地址栏建议使用 `{metadata.browser_url}` 或本地地址，不建议出现无关真实域名。
+- 截图中软件名称、版本号、日期、账号和主体名称应与申请资料一致。
+- 不截取开发工具、命令行窗口、空白页、报错页和局部碎片图。
 - 截图文件名建议按 `01-登录页.png`、`02-首页仪表盘.png` 顺序命名。
 """
 
@@ -935,7 +1194,7 @@ def _screenshot_focus(module: ModuleInfo) -> tuple[str, str]:
     )
 
 
-def build_screenshot_guide(scan: ProjectScan, version: str) -> str:
+def build_screenshot_guide(scan: ProjectScan, metadata: ProjectMetadata) -> str:
     modules = [
         item for item in scan.module_details if item.kind == "前端页面"
     ] or scan.module_details[:12]
@@ -953,7 +1212,7 @@ def build_screenshot_guide(scan: ProjectScan, version: str) -> str:
 
 ## 一、软件版本
 
-{scan.project_name} {version}
+{scan.project_name} {metadata.version}
 
 ## 二、截图用途
 
@@ -962,10 +1221,11 @@ def build_screenshot_guide(scan: ProjectScan, version: str) -> str:
 ## 三、截图准备
 
 1. 先启动后端服务，再启动前端页面服务。
-2. 使用浏览器访问系统地址，登录账号为 admin，密码为 123456。
+2. 使用浏览器访问系统地址 `{metadata.browser_url}`，登录账号为 {metadata.login_account}，密码为 {metadata.login_password}。
 3. 浏览器缩放建议保持 100%，窗口宽度建议不低于 1366 像素。
-4. 截图时尽量保留页面标题、左侧菜单、主要数据区域和操作按钮。
-5. 不要截取开发工具、命令行窗口、空白页面或错误提示页面。
+4. 截图时保留完整浏览器界面，特别是地址栏、页面标题、左侧菜单、主要数据区域和操作按钮。
+5. 不要截取开发工具、命令行窗口、空白页面、错误提示页面或被弹窗遮挡的页面。
+6. 若地址栏出现软件名、版本号、日期或域名，应与申请表和说明书保持一致；无法确认备案主体时优先使用 localhost 或 127.0.0.1。
 
 ## 四、截图明细
 
@@ -982,33 +1242,164 @@ def build_screenshot_guide(scan: ProjectScan, version: str) -> str:
 3. 核心业务页面至少展示一条业务数据或一组分析结果。
 4. 操作手册中提到的主要页面，截图材料中应尽量覆盖。
 5. 若截图中出现日期、账号或主体名称，应与申请资料保持一致。
+6. 截图粘贴到操作手册后，图片下方应补充“图X 页面名称”形式的图题，并按顺序连续编号。
 """
 
 
-def build_application_info(scan: ProjectScan, version: str, owner: str) -> str:
+def build_application_info(scan: ProjectScan, metadata: ProjectMetadata) -> str:
     return f"""# {scan.project_name} 申请信息占位表
 
 | 字段 | 待填写内容 |
 | --- | --- |
 | 软件全称 | {scan.project_name} |
 | 软件简称 | 可不填或填写业务简称 |
-| 版本号 | {version} |
-| 著作权人 | {owner} |
-| 开发完成日期 | 待确认 |
-| 首次发表日期 | 未发表或待确认 |
-| 开发方式 | 独立开发 |
-| 权利取得方式 | 原始取得 |
+| 版本号 | {metadata.version} |
+| 著作权人 | {metadata.owner} |
+| 软件分类 | {metadata.software_category} |
+| 开发完成日期 | {metadata.completion_date} |
+| 发表状态 | {metadata.publish_status} |
+| 首次发表日期 | {metadata.first_publish_date} |
+| 开发方式 | {metadata.development_method} |
+| 权利取得方式 | {metadata.rights_acquisition} |
 | 硬件环境 | 普通 PC 或服务器 |
 | 软件环境 | Windows/macOS/Linux、Python 3.10+、Node.js、SQLite |
 | 编程语言 | {", ".join(scan.languages.keys())} |
 | 源代码行数 | {scan.total_lines} |
+| 默认访问地址 | {metadata.browser_url} |
+| 默认登录账号 | {metadata.login_account} |
 
 ## 人工确认项
 
 - 著作权人名称、证件号码、地址、联系人。
 - 开发完成日期不要晚于申请日期。
-- 若选择首次发表，需要补充发表日期和发表地点。
+- 若选择已发表，需要补充首次发表日期和发表地点。
 - 软件名称、版本号需与说明书、操作手册、截图保持一致。
+- 申请表声明、签章页和上传材料需由申请人按真实情况确认。
+"""
+
+
+def build_submission_issues(
+    scan: ProjectScan,
+    metadata: ProjectMetadata,
+    code_materials: list[CodeMaterial],
+) -> list[SubmissionIssue]:
+    issues: list[SubmissionIssue] = []
+    if not metadata.owner or metadata.owner == "著作权人":
+        issues.append(
+            SubmissionIssue("待确认", "著作权人", "填写准确的个人或公司主体名称。")
+        )
+    if metadata.completion_date in ("", "待确认"):
+        issues.append(
+            SubmissionIssue(
+                "待确认", "开发完成日期", "填写真实完成日期，且不要晚于申请日期。"
+            )
+        )
+    if metadata.publish_status != "未发表" and metadata.first_publish_date in (
+        "",
+        "未发表",
+        "待确认",
+    ):
+        issues.append(
+            SubmissionIssue(
+                "待确认", "首次发表日期", "已发表软件需要补充首次发表日期和发表地点。"
+            )
+        )
+    if scan.total_lines < 300:
+        issues.append(
+            SubmissionIssue(
+                "提示",
+                "代码规模",
+                "项目源码较少，提交前确认是否已包含完整前后端核心代码。",
+            )
+        )
+    if not any(item.kind == "前端页面" for item in scan.module_details):
+        issues.append(
+            SubmissionIssue(
+                "提示",
+                "截图材料",
+                "未识别到前端页面，请人工确认截图是否能覆盖主要功能。",
+            )
+        )
+    if "frontend/package.json" not in scan.entrypoints:
+        issues.append(
+            SubmissionIssue(
+                "提示",
+                "前端启动",
+                "未识别到 frontend/package.json，请在操作手册中补充实际启动方式。",
+            )
+        )
+    if not any(
+        item in scan.entrypoints for item in ("backend/main.py", "backend/app.py")
+    ):
+        issues.append(
+            SubmissionIssue(
+                "提示",
+                "后端启动",
+                "未识别到后端 main/app 入口，请在操作手册中补充实际启动方式。",
+            )
+        )
+    if not code_materials or len(code_materials[0].lines) < MIN_CODE_MATERIAL_LINES:
+        issues.append(
+            SubmissionIssue(
+                "提示",
+                "源代码材料",
+                "代码材料行数偏少，若项目文件遗漏应先补齐后重新生成。",
+            )
+        )
+    return issues
+
+
+def build_submission_check(
+    scan: ProjectScan,
+    metadata: ProjectMetadata,
+    code_materials: list[CodeMaterial],
+    issues: list[SubmissionIssue],
+) -> str:
+    issue_rows = (
+        "\n".join(
+            f"| {issue.level} | {issue.item} | {issue.suggestion} |" for issue in issues
+        )
+        or "| 通过 | 基础检查 | 未发现必须补充项，仍需人工按真实情况复核。 |"
+    )
+    code_rows = "\n".join(
+        f"| {item.label} | {len(item.lines)} | {len(item.source_files)} |"
+        for item in code_materials
+    )
+    return f"""# {scan.project_name} 提交前检查
+
+## 一、申请字段核对
+
+| 字段 | 当前值 |
+| --- | --- |
+| 软件名称 | {scan.project_name} |
+| 版本号 | {metadata.version} |
+| 软件分类 | {metadata.software_category} |
+| 著作权人 | {metadata.owner} |
+| 权利取得方式 | {metadata.rights_acquisition} |
+| 开发方式 | {metadata.development_method} |
+| 开发完成日期 | {metadata.completion_date} |
+| 发表状态 | {metadata.publish_status} |
+| 首次发表日期 | {metadata.first_publish_date} |
+
+## 二、代码材料核对
+
+| 材料 | 行数 | 来源文件数 |
+| --- | ---: | ---: |
+{code_rows}
+
+## 三、自动检查结果
+
+| 级别 | 项目 | 建议 |
+| --- | --- | --- |
+{issue_rows}
+
+## 四、提交前人工复核
+
+1. 申请表、说明书、操作手册、截图说明和源代码材料中的软件名称、版本号保持一致。
+2. 代码材料应来自当前项目源码，提交前确认没有临时文件、无关第三方依赖目录和个人敏感信息。
+3. 网页截图应保留浏览器地址栏，避免局部截图、遮挡截图和无数据页面。
+4. 操作手册中的截图编号应连续，图题应与正文提到的功能模块一致。
+5. 签章页、声明内容和主体信息应由申请人按真实情况确认后再提交。
 """
 
 
@@ -1019,6 +1410,16 @@ def write_material_pack(
     version: str = "V1.0",
     owner: str = "著作权人",
     max_source_lines: int = 3000,
+    completion_date: str = "待确认",
+    publish_status: str = "未发表",
+    first_publish_date: str | None = None,
+    development_method: str = "独立开发",
+    rights_acquisition: str = "原始取得",
+    software_category: str = "应用软件",
+    browser_url: str = "http://localhost:5173",
+    login_account: str = "admin",
+    login_password: str = "123456",
+    metadata: ProjectMetadata | None = None,
 ) -> dict[str, str]:
     root_path = Path(root).resolve()
     output_path = Path(output).resolve()
@@ -1028,23 +1429,50 @@ def write_material_pack(
     draft_path.mkdir(parents=True, exist_ok=True)
     formal_path.mkdir(parents=True, exist_ok=True)
 
-    scan = scan_project(root_path, software_name)
+    metadata = _resolve_metadata(
+        root_path.name,
+        metadata=metadata,
+        software_name=software_name,
+        version=version,
+        owner=owner,
+        completion_date=completion_date,
+        publish_status=publish_status,
+        first_publish_date=first_publish_date,
+        development_method=development_method,
+        rights_acquisition=rights_acquisition,
+        software_category=software_category,
+        browser_url=browser_url,
+        login_account=login_account,
+        login_password=login_password,
+    )
+    scan = scan_project(root_path, metadata.software_name)
     source_doc = build_source_document(root_path, scan, max_source_lines)
-    description = build_software_description(scan, version, owner)
-    manual = build_operation_manual(scan, version)
-    application_info = build_application_info(scan, version, owner)
-    screenshot_checklist = build_screenshot_checklist(scan)
-    screenshot_guide = build_screenshot_guide(scan, version)
+    description = build_software_description(scan, metadata)
+    manual = build_operation_manual(scan, metadata)
+    application_info = build_application_info(scan, metadata)
+    screenshot_checklist = build_screenshot_checklist(scan, metadata)
+    screenshot_guide = build_screenshot_guide(scan, metadata)
     code_materials = build_code_materials(root_path, scan)
+    issues = build_submission_issues(scan, metadata, code_materials)
+    submission_check = build_submission_check(scan, metadata, code_materials, issues)
     safe_name = _safe_file_name(scan.project_name)
 
     root_files = {
-        "00-材料清单.md": _build_checklist(scan),
+        "00-材料清单.md": _build_checklist(scan, metadata),
         "03-源代码文档.txt": source_doc,
         "05-截图清单.md": screenshot_checklist,
         "05-截图说明.md": screenshot_guide,
         "06-申请信息占位表.md": application_info,
-        "manifest.json": json.dumps(asdict(scan), ensure_ascii=False, indent=2),
+        "07-提交前检查.md": submission_check,
+        "manifest.json": json.dumps(
+            {
+                "scan": asdict(scan),
+                "metadata": asdict(metadata),
+                "issues": [asdict(issue) for issue in issues],
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
     }
     draft_files = {
         "01-软件说明书.md": description,
@@ -1052,10 +1480,11 @@ def write_material_pack(
         "05-截图清单.md": screenshot_checklist,
         "05-截图说明.md": screenshot_guide,
         "06-申请信息占位表.md": application_info,
+        "07-提交前检查.md": submission_check,
     }
     formal_files = {
         "申请表信息.txt": application_info,
-        "生成报告.md": _build_report(scan, code_materials),
+        "生成报告.md": _build_report(scan, metadata, code_materials, issues),
     }
 
     written: dict[str, str] = {}
@@ -1099,7 +1528,7 @@ def write_material_pack(
         written[f"草稿/{draft_code.name}"] = str(draft_code)
 
         formal_code = formal_path / f"{safe_name}-{material.filename_stem}.docx"
-        _write_code_docx(scan, material, formal_code, version)
+        _write_code_docx(scan, material, formal_code, metadata.version)
         written[f"正式资料/{formal_code.name}"] = str(formal_code)
 
     return written
@@ -1111,36 +1540,119 @@ def write_batch_material_packs(
     version: str = "V1.0",
     owner: str = "著作权人",
     max_source_lines: int = 3000,
+    completion_date: str = "待确认",
+    publish_status: str = "未发表",
+    first_publish_date: str | None = None,
+    development_method: str = "独立开发",
+    rights_acquisition: str = "原始取得",
+    software_category: str = "应用软件",
+    browser_url: str = "http://localhost:5173",
+    login_account: str = "admin",
+    login_password: str = "123456",
+    config: str | Path | MaterialConfig | None = None,
 ) -> dict[str, dict[str, str]]:
     root_path = Path(root).resolve()
     output_path = Path(output).resolve()
-    projects = [child for child in sorted(root_path.iterdir()) if _looks_like_project(child)]
+    projects = [
+        child for child in sorted(root_path.iterdir()) if _looks_like_project(child)
+    ]
+    fallback = ProjectMetadata(
+        version=version,
+        owner=owner,
+        completion_date=completion_date,
+        publish_status=publish_status,
+        first_publish_date=first_publish_date
+        or ("未发表" if publish_status == "未发表" else "待确认"),
+        development_method=development_method,
+        rights_acquisition=rights_acquisition,
+        software_category=software_category,
+        browser_url=browser_url,
+        login_account=login_account,
+        login_password=login_password,
+    )
+    if isinstance(config, MaterialConfig):
+        material_config = config
+    elif config is not None:
+        material_config = load_material_config(config, fallback)
+    else:
+        material_config = MaterialConfig(defaults=fallback, projects={})
 
     results: dict[str, dict[str, str]] = {}
+    summary_rows: list[dict[str, str]] = []
     for project in projects:
-        target = output_path / _safe_dir_name(project.name)
+        metadata = _metadata_for_project(project, material_config)
+        target = output_path / _safe_dir_name(metadata.software_name or project.name)
         results[project.name] = write_material_pack(
             project,
             target,
-            software_name=project.name,
-            version=version,
-            owner=owner,
             max_source_lines=max_source_lines,
+            metadata=metadata,
         )
+        manifest_path = Path(results[project.name]["manifest.json"])
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        summary_rows.append(
+            {
+                "project_dir": project.name,
+                "software_name": metadata.software_name or project.name,
+                "version": metadata.version,
+                "owner": metadata.owner,
+                "completion_date": metadata.completion_date,
+                "files": str(manifest["scan"]["total_files"]),
+                "lines": str(manifest["scan"]["total_lines"]),
+                "issues": str(len(manifest["issues"])),
+                "output": str(target),
+            }
+        )
+
+    output_path.mkdir(parents=True, exist_ok=True)
+    summary_csv = output_path / "批量生成汇总.csv"
+    with summary_csv.open("w", newline="", encoding="utf-8-sig") as handle:
+        fieldnames = [
+            "project_dir",
+            "software_name",
+            "version",
+            "owner",
+            "completion_date",
+            "files",
+            "lines",
+            "issues",
+            "output",
+        ]
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(summary_rows)
+
+    summary_json = output_path / "批量生成汇总.json"
+    summary_json.write_text(
+        json.dumps(summary_rows, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
 
     return results
 
 
-def _build_report(scan: ProjectScan, code_materials: list[CodeMaterial]) -> str:
+def _build_report(
+    scan: ProjectScan,
+    metadata: ProjectMetadata,
+    code_materials: list[CodeMaterial],
+    issues: list[SubmissionIssue],
+) -> str:
     code_rows = "\n".join(
         f"- {material.label}：{len(material.lines)} 行，来源文件 {len(material.source_files)} 个"
         for material in code_materials
+    )
+    issue_rows = (
+        "\n".join(
+            f"- {issue.level}｜{issue.item}：{issue.suggestion}" for issue in issues
+        )
+        or "- 基础检查未发现必须补充项。"
     )
     return f"""# {scan.project_name} 生成报告
 
 ## 生成结果
 
 - 软件名称：{scan.project_name}
+- 版本号：{metadata.version}
+- 著作权人：{metadata.owner}
 - 源码/配置文件数：{scan.total_files}
 - 源码/配置总行数：{scan.total_lines}
 - 主要语言：{", ".join(scan.languages.keys())}
@@ -1149,6 +1661,10 @@ def _build_report(scan: ProjectScan, code_materials: list[CodeMaterial]) -> str:
 ## 代码材料
 
 {code_rows}
+
+## 提交前检查提示
+
+{issue_rows}
 
 ## 注意事项
 
@@ -1159,7 +1675,7 @@ def _build_report(scan: ProjectScan, code_materials: list[CodeMaterial]) -> str:
 """
 
 
-def _build_checklist(scan: ProjectScan) -> str:
+def _build_checklist(scan: ProjectScan, metadata: ProjectMetadata) -> str:
     modules = "\n".join(f"- {item}" for item in scan.modules[:20])
     return f"""# {scan.project_name} 软著材料清单
 
@@ -1172,7 +1688,16 @@ def _build_checklist(scan: ProjectScan) -> str:
 - `05-截图清单.md`
 - `05-截图说明.md`
 - `06-申请信息占位表.md`
+- `07-提交前检查.md`
 - `manifest.json`
+
+## 申请字段
+
+- 软件名称：{scan.project_name}
+- 版本号：{metadata.version}
+- 著作权人：{metadata.owner}
+- 开发完成日期：{metadata.completion_date}
+- 发表状态：{metadata.publish_status}
 
 ## 项目统计
 
