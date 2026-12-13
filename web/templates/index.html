@@ -442,10 +442,10 @@
                 </div>
                 <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:10px;">
                     <label style="font-size:0.85rem; color:#8b949e; font-weight:500; min-width:60px;" data-i18n="labelTarget">目标路径</label>
-                    <input type="text" id="local-target" placeholder="留空=就地修改 / 填文件夹或ZIP路径" style="flex:1; min-width:200px;">
+                    <input type="text" id="local-target" placeholder="请填写新文件夹或 ZIP 路径" style="flex:1; min-width:200px;">
                 </div>
                 <div style="font-size:0.75rem; color:#8b949e;" data-i18n="pathHint">
-                    源可以是文件夹或ZIP，目标可以是文件夹或ZIP。留空则就地覆盖源文件。所有操作在本地完成。
+                    源可以是文件夹或ZIP，目标可以是文件夹或ZIP。目标必须是新路径。仅在服务端启用本地路径后可用。
                 </div>
             </div>
 
@@ -794,7 +794,7 @@
             errorDiv.style.display = 'none';
 
             const form = new FormData();
-            selectedFolderFiles.forEach(f => form.append('files[]', f));
+            selectedFolderFiles.forEach(f => form.append('files[]', f, f.webkitRelativePath || f.name));
             form.append('style', document.getElementById('batch-style').value);
             form.append('seed', document.getElementById('batch-seed').value || '');
             form.append('engine', document.getElementById('batch-engine').value);
@@ -879,13 +879,10 @@
                     const modeText = data.in_place
                         ? (currentLang === 'zh' ? '已就地修改' : 'Modified in place')
                         : (currentLang === 'zh' ? '已输出到' : 'Output to') + ' ' + data.target;
-                    const html = '<div class="success-msg">' + modeText + '<br>' +
-                        (currentLang === 'zh'
-                            ? '处理了 ' + data.processed + ' 个文件，跳过 ' + data.skipped + ' 个'
-                            : 'Processed ' + data.processed + ' files, skipped ' + data.skipped) +
-                        (data.errors.length ? '<br><span style="color:#f85149">' + data.errors.length + ' errors</span>' : '') +
-                        '</div>';
-                    status.innerHTML = html;
+                    status.className = 'success-msg';
+                    status.textContent = modeText + ' · ' + (currentLang === 'zh'
+                        ? `处理 ${data.processed} 个文件，跳过 ${data.skipped} 个，错误 ${data.errors.length} 个`
+                        : `Processed ${data.processed}, skipped ${data.skipped}, errors ${data.errors.length}`);
                 } else {
                     errorDiv.textContent = data.error || t('processingFailed');
                     errorDiv.style.display = 'block';

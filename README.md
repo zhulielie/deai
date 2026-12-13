@@ -4,6 +4,16 @@ deai generates local documentation packs for software copyright registration pre
 
 It does not decide ownership or confirm application declarations. Applicant identity, dates, signature pages, statements, and final submission materials still need manual review against the real situation.
 
+## v0.2.0 export and security defaults
+
+Install `pip install -e ".[pdf]"`. Use `deai softcopy ./project -o ./pack --pdf` or `deai softcopy-batch ./projects -o ./packs --pdf` for Word and A4 PDF. Nonblank source wraps before pagination at 52 rows per page. Up to 60 pages are exported in full; longer listings use the first and last 30 physical pages. `--max-source-lines` only limits the review text.
+
+Keep output outside input. SHA-256 deduplication excludes repeated source; configuration does not count as code. Both project checklists and batch JSON list cross-project matches. Name collisions receive numeric suffixes. Review flagged private IPs, phone numbers and credentials manually: source is not redacted. Never pass credentials on the command line.
+
+Install `pip install -e ".[audit]"` for detect-ai v0.2.0 (`copyright_check`, or Python Analyzer fallback). Missing audits are marked skipped. Web defaults to `127.0.0.1` (`DEAI_HOST` override). Only enable `DEAI_ALLOW_LOCAL_PATHS=1` in trusted environments; targets must be new. ZIP limits: 500 entries, 2 MiB each, 32 MiB total, 50:1 ratio. The extension sends JSON via `humanize --stdin`. `forge-git` is deprecated, research only, not evidence of ownership.
+
+Use an empty or new output folder for single packs. Exit codes: `0` success, `1` failed checks (missing code, potential secrets or cross-project duplicates), `2` invalid input. Flagged packs remain available for review.
+
 ## Features
 
 | Feature | Output |
@@ -49,7 +59,7 @@ Example config:
     "completion_date": "2026-03-18",
     "publish_status": "未发表",
     "login_account": "admin",
-    "login_password": "123456"
+    "login_password": ""
   },
   "projects": {
     "project-folder": {
@@ -71,7 +81,7 @@ Example config:
 | `--publish-status` | Publish status |
 | `--browser-url` | URL used in screenshot and manual text |
 | `--login-account` | Default login account |
-| `--login-password` | Default login password |
+| `--login-password` | Deprecated; omitted from manuals and metadata |
 | `--max-source-lines` | Maximum lines in the plain source text |
 | `--config` | Batch metadata JSON |
 

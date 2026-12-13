@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import random
-from typing import Optional
 
-from .styles import StyleProfile, pick_style
+from .styles import StyleProfile
 
 
 class HumanizerContext:
     """Carries style + RNG through a transformation pipeline."""
 
-    def __init__(self, style: StyleProfile, seed: Optional[int] = None):
+    def __init__(self, style: StyleProfile, seed: int | None = None):
         self.style = style
         self.rng = random.Random(seed)
 

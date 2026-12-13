@@ -3,26 +3,76 @@
 from __future__ import annotations
 
 import argparse
+import json
+import random
 import sys
 from pathlib import Path
 
-from .styles import STYLES, pick_style
-from .languages.python import humanize_python
 from .git_forger import generate_commits, write_forge_script
+from .languages.python import humanize_python
 from .softcopyright import write_batch_material_packs, write_material_pack
+from .styles import STYLES, pick_style
 
 
 def _resolve_style(style_arg: str | None, rng):
     if style_arg is None or style_arg == "random":
         return pick_style(rng)
     if style_arg not in STYLES:
-        raise SystemExit(
+        raise ValueError(
             f"Unknown style '{style_arg}'. Choose from: {', '.join(STYLES.keys())}"
         )
     return STYLES[style_arg]
 
 
-def main():
+def main(argv: list[str] | None = None) -> int:
+    try:
+        return _run(argv)
+    except SystemExit as error:
+        return int(error.code or 0)
+    except (ValueError, SyntaxError, OSError, TypeError, ImportError) as error:
+        print(f"Invalid input: {error}", file=sys.stderr)
+        return 2
+    except RuntimeError as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
+def _stdin(args) -> int:
+    data = json.loads(getattr(sys.stdin, "buffer", sys.stdin).read())
+    if not isinstance(data, dict) or not isinstance(data.get("source"), str):
+        raise TypeError("Expected a JSON object with a source string")
+    seed = data.get("seed", args.seed)
+    style = _resolve_style(data.get("style", args.style), random.Random(seed))
+    source = data["source"]
+    engine = data.get("engine", "ast")
+    if engine == "ai":
+        from .ai_humanizer import humanize_with_ai
+
+        options = {
+            key: data.get(key) or None
+            for key in ("api_key", "base_url", "model", "provider")
+        }
+        try:
+            result = humanize_with_ai(source, style, **options)
+            compile(result, "<deai>", "exec")
+        except Exception as error:
+            raise RuntimeError("AI transformation failed") from error
+    elif engine == "ast":
+        result = humanize_python(source, style, seed)
+    else:
+        raise ValueError("Unknown engine")
+    print(json.dumps({"output": result}))
+    return 0
+
+
+def _failed(outputs: dict[str, str]) -> bool:
+    manifest = json.loads(Path(outputs["manifest.json"]).read_text(encoding="utf-8"))
+    return not manifest["code_materials"] or any(
+        issue["level"] == "风险" for issue in manifest["issues"]
+    )
+
+
+def _run(argv: list[str] | None) -> int:
     parser = argparse.ArgumentParser(
         prog="deai",
         description="Generate project documentation and software copyright material packs.",
@@ -31,7 +81,8 @@ def main():
 
     # humanize command
     humanize = sub.add_parser("humanize", help="Humanize source files")
-    humanize.add_argument("input", help="Input file or directory")
+    humanize.add_argument("--stdin", action="store_true", help="Read JSON, write JSON")
+    humanize.add_argument("input", nargs="?", help="Input file or directory")
     humanize.add_argument("-o", "--output", help="Output file or directory")
     humanize.add_argument(
         "--style",
@@ -45,7 +96,11 @@ def main():
     )
 
     # git forge command
-    forge = sub.add_parser("forge-git", help="Legacy: generate a git commit script")
+    forge = sub.add_parser(
+        "forge-git",
+        help="[Deprecated / Research Only] Generate a git script",
+        description="[Deprecated / Research Only]",
+    )
     forge.add_argument("--start", required=True, help="Start date YYYY-MM-DD")
     forge.add_argument("--end", required=True, help="End date YYYY-MM-DD")
     forge.add_argument("--count", type=int, default=30)
@@ -84,7 +139,7 @@ def main():
         "--login-account", default="admin", help="Default login account"
     )
     softcopy.add_argument(
-        "--login-password", default="123456", help="Default login password"
+        "--login-password", default="", help="Deprecated; omitted from documentation"
     )
     softcopy.add_argument(
         "--max-source-lines",
@@ -129,7 +184,7 @@ def main():
         "--login-account", default="admin", help="Default login account"
     )
     softcopy_batch.add_argument(
-        "--login-password", default="123456", help="Default login password"
+        "--login-password", default="", help="Deprecated; omitted from documentation"
     )
     softcopy_batch.add_argument(
         "--config", help="JSON config with defaults and per-project metadata"
@@ -141,10 +196,19 @@ def main():
         help="Maximum lines in each source-code document",
     )
 
-    args = parser.parse_args()
+    for command in (softcopy, softcopy_batch):
+        command.add_argument(
+            "--pdf", action="store_true", help="Export paginated source PDF"
+        )
+    args = parser.parse_args(argv)
 
     if args.command == "humanize":
-        import random
+        if args.stdin:
+            if args.input or args.output or args.in_place:
+                parser.error("--stdin cannot be combined with file arguments")
+            return _stdin(args)
+        if not args.input:
+            parser.error("Provide input or --stdin")
 
         rng = random.Random(args.seed)
         style = _resolve_style(args.style, rng)
@@ -167,7 +231,7 @@ def main():
             files = list(input_path.rglob("*.py"))
             if not files:
                 print("No .py files found.", file=sys.stderr)
-                sys.exit(1)
+                return 2
             for f in files:
                 # Per-file style if requested random
                 file_style = _resolve_style(args.style, rng)
@@ -184,13 +248,15 @@ def main():
             print(f"Processed {len(files)} files -> {target}")
         else:
             print(f"Input not found: {input_path}", file=sys.stderr)
-            sys.exit(1)
+            return 2
 
     elif args.command == "forge-git":
         import datetime
 
         start = datetime.date.fromisoformat(args.start)
         end = datetime.date.fromisoformat(args.end)
+        if end < start or args.count < 1:
+            parser.error("Invalid date range or count")
         commits = generate_commits(start, end, args.count, args.seed)
         script = write_forge_script(commits, args.output, args.repo)
         print(f"Wrote {len(commits)} commit entries to {script}")
@@ -212,10 +278,12 @@ def main():
             browser_url=args.browser_url,
             login_account=args.login_account,
             login_password=args.login_password,
+            pdf=args.pdf,
         )
         print(f"Generated {len(outputs)} files:")
         for label, path in outputs.items():
             print(f"- {label}: {path}")
+        return int(_failed(outputs))
 
     elif args.command == "softcopy-batch":
         results = write_batch_material_packs(
@@ -233,12 +301,17 @@ def main():
             browser_url=args.browser_url,
             login_account=args.login_account,
             login_password=args.login_password,
+            pdf=args.pdf,
             config=args.config,
         )
+        if not results:
+            return 1
         print(f"Generated material packs for {len(results)} projects:")
         for project_name, outputs in results.items():
             print(f"- {project_name}: {len(outputs)} files")
+        return int(any(_failed(pack) for pack in results.values()))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

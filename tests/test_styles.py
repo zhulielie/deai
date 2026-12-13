@@ -2,9 +2,7 @@
 
 import random
 
-import pytest
-
-from deai.styles import StyleProfile, STYLES, pick_style
+from deai.styles import STYLES, pick_style
 
 
 def test_all_styles_are_valid():

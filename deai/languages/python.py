@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import io
+import keyword
 import random
 import string
 import tokenize
-from typing import Optional
 
 from ..styles import StyleProfile
 
@@ -17,20 +18,81 @@ from ..styles import StyleProfile
 # - CamelCase injection breaks snake_case_ratio <= 0.95 (avoid +15pts)
 _SHORTS = ["a", "b", "c", "p", "q", "r", "t", "y", "cnt", "ans"]
 PYTHON_NAME_POOLS = {
-    "index": ["a", "b", "c", "p", "q", "r", "t", "y", "cnt", "m", "w", "spot", "loc", "offs"],
-    "temp": ["cnt", "ans", "a", "b", "c", "p", "q", "r", "t", "y", "cell", "box", "slot", "pad"],
-    "bool": ["on", "off", "up", "down", "hit", "miss", "pass", "fail", "set", "flip"] + _SHORTS,
+    "index": [
+        "a",
+        "b",
+        "c",
+        "p",
+        "q",
+        "r",
+        "t",
+        "y",
+        "cnt",
+        "m",
+        "w",
+        "spot",
+        "loc",
+        "offs",
+    ],
+    "temp": [
+        "cnt",
+        "ans",
+        "a",
+        "b",
+        "c",
+        "p",
+        "q",
+        "r",
+        "t",
+        "y",
+        "cell",
+        "box",
+        "slot",
+        "pad",
+    ],
+    "bool": ["on", "off", "up", "down", "hit", "miss", "fail", "flip"] + _SHORTS,
     "list": [
-        "group", "bunch", "pack", "batch", "pile",
-        "heap", "stack", "seq", "chain", "cluster",
-    ] + _SHORTS,
-    "str": ["blob", "chars", "tag", "label", "key", "token", "word", "phrase", "string"] + _SHORTS,
-    "result": ["gain", "fruit", "payoff", "score", "mark", "grade", "note", "tally", "sum"] + _SHORTS,
-    "obj": ["unit", "piece", "part", "bit", "chunk", "block", "segment", "member", "atom"] + _SHORTS,
+        "group",
+        "bunch",
+        "pack",
+        "batch",
+        "pile",
+        "heap",
+        "stack",
+        "seq",
+        "chain",
+        "cluster",
+    ]
+    + _SHORTS,
+    "str": ["blob", "chars", "tag", "label", "key", "token", "word", "phrase", "string"]
+    + _SHORTS,
+    "result": ["gain", "fruit", "payoff", "score", "mark", "grade", "note", "tally"]
+    + _SHORTS,
+    "obj": [
+        "unit",
+        "piece",
+        "part",
+        "bit",
+        "chunk",
+        "block",
+        "segment",
+        "member",
+        "atom",
+    ]
+    + _SHORTS,
     "func": [
-        "work", "task", "job", "act", "move",
-        "step", "call", "invoke", "apply", "drive",
-    ] + _SHORTS,
+        "work",
+        "task",
+        "job",
+        "act",
+        "move",
+        "step",
+        "call",
+        "invoke",
+        "apply",
+        "drive",
+    ]
+    + _SHORTS,
 }
 
 
@@ -40,14 +102,20 @@ class _StyleTransformer(ast.NodeTransformer):
         self.rng = rng
         self.scopes: list[dict[str, str]] = [{}]
 
-    def push_scope(self, arg_names: list[str]):
-        mapping = {}
-        for a in arg_names:
-            mapping[a] = self._pick_unique(a)
-        self.scopes.append(mapping)
+        self.reserved = set(dir(builtins))
+        self.in_class = False
 
-    def pop_scope(self):
-        self.scopes.pop()
+    def visit_Module(self, node):
+        for child in ast.walk(node):
+            if isinstance(child, ast.Name):
+                self.reserved.add(child.id)
+            elif isinstance(child, ast.arg):
+                self.reserved.add(child.arg)
+            elif isinstance(child, ast.alias):
+                self.reserved.add(child.asname or child.name.split(".")[0])
+            elif isinstance(getattr(child, "name", None), str):
+                self.reserved.add(child.name)
+        return self.generic_visit(node)
 
     def _guess_pool(self, old: str) -> list[str]:
         if old in ("self", "cls"):
@@ -83,14 +151,7 @@ class _StyleTransformer(ast.NodeTransformer):
         elif self.style.naming_style == "verbose":
             pool = [p for p in pool if len(p) >= 4] or pool
 
-        used: set[str] = set()
-        for s in self.scopes:
-            used.update(s.values())
-
         name = self.rng.choice(pool)
-        while name in used:
-            name = name + self.rng.choice(string.ascii_lowercase)
-
         if self.style.name_prefixes and self.rng.random() < 0.15:
             name = self.rng.choice(self.style.name_prefixes) + name
         if self.style.name_suffixes and self.rng.random() < 0.10:
@@ -98,310 +159,86 @@ class _StyleTransformer(ast.NodeTransformer):
         # Break snake_case uniformity to dodge detect-ai's perfect_snake_case bonus
         if self.rng.random() < 0.12:
             name = name[0].upper() + name[1:] if len(name) > 1 else name.upper()
+        if not name.isidentifier():
+            return old
+        while name in self.reserved or keyword.iskeyword(name):
+            name += self.rng.choice(string.ascii_lowercase)
+        self.reserved.add(name)
         return name
 
-    def _rename(self, name: str) -> str:
-        for s in reversed(self.scopes):
-            if name in s:
-                return s[name]
-        return name
+    def _body(self, node, mapping, *, in_class=False):
+        if not self.style.use_docstrings and ast.get_docstring(node) is not None:
+            node.body = node.body[1:] or [ast.Pass()]
+        previous = self.in_class
+        self.in_class = in_class
+        self.scopes.append(mapping)
+        node.body = [self.visit(statement) for statement in node.body]
+        self.scopes.pop()
+        self.in_class = previous
+        return node
 
-    def visit_FunctionDef(self, node: ast.FunctionDef):
-        all_args = [
-            a.arg for a in node.args.args + node.args.posonlyargs + node.args.kwonlyargs
+    def visit_ClassDef(self, node):
+        return self._body(node, {}, in_class=True)
+
+    def visit_FunctionDef(self, node):
+        args = node.args
+        parameters = [
+            *args.posonlyargs,
+            *args.args,
+            *args.kwonlyargs,
+            args.vararg,
+            args.kwarg,
         ]
-        self.push_scope(all_args)
-        if node.args.vararg:
-            self.scopes[-1][node.args.vararg.arg] = self._pick_unique(
-                node.args.vararg.arg
-            )
-        if node.args.kwarg:
-            self.scopes[-1][node.args.kwarg.arg] = self._pick_unique(
-                node.args.kwarg.arg
-            )
-
-        for a in node.args.args + node.args.posonlyargs + node.args.kwonlyargs:
-            a.arg = self._rename(a.arg)
-        if node.args.vararg:
-            node.args.vararg.arg = self._rename(node.args.vararg.arg)
-        if node.args.kwarg:
-            node.args.kwarg.arg = self._rename(node.args.kwarg.arg)
-
-        # Strip type hints if style doesn't like them
+        protected = {arg.arg for arg in parameters if arg}
         if not self.style.use_type_hints:
-            for a in (
-                node.args.args + node.args.posonlyargs + node.args.kwonlyargs
-            ):
-                a.annotation = None
-            if node.args.vararg is not None:
-                node.args.vararg.annotation = None
-            if node.args.kwarg is not None:
-                node.args.kwarg.annotation = None
+            for parameter in parameters:
+                if parameter:
+                    parameter.annotation = None
             node.returns = None
-
-        # Docstring handling
-        if not self.style.use_docstrings and node.body:
-            first = node.body[0]
-            if (
-                isinstance(first, ast.Expr)
-                and isinstance(first.value, ast.Constant)
-                and isinstance(first.value.value, str)
-            ):
-                node.body = node.body[1:]
-
-        self.generic_visit(node)
-
-        if (
-            not node.name.startswith("_")
-            and self.rng.random() < self.style.private_prefix_rate
-        ):
-            node.name = "_" + node.name
-
-        self.pop_scope()
-        return node
-
-    visit_AsyncFunctionDef = visit_FunctionDef  # type: ignore[assignment]
-
-    def visit_Name(self, node: ast.Name):
-        if isinstance(node.ctx, ast.Store):
-            new_name = self._pick_unique(node.id)
-            self.scopes[-1][node.id] = new_name
-            node.id = new_name
-        else:
-            node.id = self._rename(node.id)
-        return node
-
-    def _build_listcomp_loop(self, node: ast.ListComp) -> tuple[str, list[ast.AST]]:
-        """Expand a listcomp into tmp=[] + nested for loops + appends."""
-        tmp_id = self.rng.choice(PYTHON_NAME_POOLS["temp"]) + self.rng.choice(
-            string.ascii_lowercase
+        stores = {}
+        nested = (
+            ast.FunctionDef,
+            ast.AsyncFunctionDef,
+            ast.ClassDef,
+            ast.Lambda,
+            ast.ListComp,
+            ast.SetComp,
+            ast.DictComp,
+            ast.GeneratorExp,
+            ast.Match,
         )
-        used: set[str] = set()
-        for s in self.scopes:
-            used.update(s.values())
-        while tmp_id in used:
-            tmp_id = tmp_id + self.rng.choice(string.ascii_lowercase)
-
-        init = ast.Assign(
-            targets=[ast.Name(id=tmp_id, ctx=ast.Store())],
-            value=ast.List(elts=[], ctx=ast.Load()),
-        )
-
-        def _nest(generators, elt):
-            if not generators:
-                return ast.Expr(
-                    value=ast.Call(
-                        func=ast.Attribute(
-                            value=ast.Name(id=tmp_id, ctx=ast.Load()),
-                            attr="append",
-                            ctx=ast.Load(),
-                        ),
-                        args=[elt],
-                        keywords=[],
-                    )
-                )
-            g = generators[0]
-            body = _nest(generators[1:], elt)
-            for if_cond in reversed(g.ifs):
-                body = ast.If(test=if_cond, body=[body], orelse=[])
-            return ast.For(
-                target=g.target,
-                iter=g.iter,
-                body=[body],
-                orelse=[],
-            )
-
-        loop = _nest(node.generators, node.elt)
-        return tmp_id, [init, loop]
-
-    def visit_Assign(self, node: ast.Assign):
-        # Expand list comprehension in assignment to for+append
-        if isinstance(node.value, ast.ListComp):
-            tmp_id, pre = self._build_listcomp_loop(node.value)
-            node.value = ast.Name(id=tmp_id, ctx=ast.Load())
-            # visit targets after so the temp name is in scope
-            for i, t in enumerate(node.targets):
-                if isinstance(t, ast.Name):
-                    node.targets[i] = self.visit(t)
-                else:
-                    self.visit(t)
-            return pre + [node]
-
-        node.value = self.visit(node.value)
-
-        if (
-            self.rng.random() < self.style.temp_variable_rate
-            and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Name)
-        ):
-            tmp_id = self.rng.choice(PYTHON_NAME_POOLS["temp"]) + self.rng.choice(
-                string.ascii_lowercase
-            )
-            tmp_assign = ast.Assign(
-                targets=[ast.Name(id=tmp_id, ctx=ast.Store())], value=node.value
-            )
-            node.value = ast.Name(id=tmp_id, ctx=ast.Load())
-            node.targets[0] = self.visit(node.targets[0])
-            return [tmp_assign, node]
-
-        for i, t in enumerate(node.targets):
-            if isinstance(t, ast.Name):
-                node.targets[i] = self.visit(t)
-            else:
-                self.visit(t)
-        return node
-
-    def visit_AnnAssign(self, node: ast.AnnAssign):
-        if not self.style.use_type_hints:
-            # Convert x: int = 1  ->  x = 1
-            if node.value is not None and isinstance(node.target, ast.Name):
-                return ast.Assign(
-                    targets=[ast.Name(id=node.target.id, ctx=ast.Store())],
-                    value=node.value,
-                )
-        return self.generic_visit(node)
-
-    def visit_Compare(self, node: ast.Compare):
-        self.generic_visit(node)
-        for i, op in enumerate(node.ops):
-            if isinstance(op, ast.Is):
-                if (
-                    i < len(node.comparators)
-                    and isinstance(node.comparators[i], ast.Constant)
-                    and node.comparators[i].value is None
-                ):
-                    node.ops[i] = ast.Eq()
-            elif isinstance(op, ast.IsNot):
-                if (
-                    i < len(node.comparators)
-                    and isinstance(node.comparators[i], ast.Constant)
-                    and node.comparators[i].value is None
-                ):
-                    node.ops[i] = ast.NotEq()
-        return node
-
-    def _is_walrus_expr(self, node: ast.AST) -> bool:
-        """Check if node contains a NamedExpr anywhere."""
         for child in ast.walk(node):
-            if isinstance(child, ast.NamedExpr):
-                return True
-        return False
+            if child is not node and isinstance(child, nested):
+                return self._body(node, {})
+            if isinstance(child, (ast.Global, ast.Nonlocal)):
+                protected.update(child.names)
+            elif isinstance(child, ast.alias):
+                protected.add(child.asname or child.name.split(".")[0])
+            elif isinstance(child, ast.ExceptHandler) and child.name:
+                protected.add(child.name)
+            elif isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
+                stores[child.id] = None
+        mapping = {
+            name: self._pick_unique(name) for name in stores if name not in protected
+        }
+        return self._body(node, mapping)
 
-    def _extract_walrus(self, node: ast.AST):
-        """Extract walrus assignments from an expression, return (new_expr, assignments)."""
-        assignments: list[ast.Assign] = []
+    visit_AsyncFunctionDef = visit_FunctionDef
 
-        class _WalrusExtractor(ast.NodeTransformer):
-            def __init__(self, outer):
-                self.outer = outer
-
-            def visit_NamedExpr(self, node: ast.NamedExpr):
-                new_target = self.outer.visit(node.target)
-                new_value = self.outer.visit(node.value)
-                assignments.append(
-                    ast.Assign(targets=[new_target], value=new_value)
-                )
-                return ast.Name(id=new_target.id, ctx=ast.Load())
-
-        extractor = _WalrusExtractor(self)
-        new_node = extractor.visit(node)
-        return new_node, assignments
-
-    def visit_If(self, node: ast.If):
-        if self._is_walrus_expr(node.test):
-            node.test, walrus_assignments = self._extract_walrus(node.test)
-            self.generic_visit(node)
-            # Redundant compare
-            if self.rng.random() < self.style.redundant_compare_rate:
-                if isinstance(node.test, ast.Name):
-                    node.test = ast.Compare(
-                        left=node.test,
-                        ops=[ast.Eq()],
-                        comparators=[ast.Constant(value=True)],
-                    )
-                elif isinstance(node.test, ast.Compare):
-                    for i, op in enumerate(node.test.ops):
-                        if isinstance(op, ast.Is):
-                            node.test.ops[i] = ast.Eq()
-                        elif isinstance(op, ast.IsNot):
-                            node.test.ops[i] = ast.NotEq()
-            return walrus_assignments + [node]
-
-        self.generic_visit(node)
-        if self.rng.random() < self.style.redundant_compare_rate:
-            if isinstance(node.test, ast.Name):
-                node.test = ast.Compare(
-                    left=node.test,
-                    ops=[ast.Eq()],
-                    comparators=[ast.Constant(value=True)],
-                )
-            elif isinstance(node.test, ast.Compare):
-                for i, op in enumerate(node.test.ops):
-                    if isinstance(op, ast.Is):
-                        node.test.ops[i] = ast.Eq()
-                    elif isinstance(op, ast.IsNot):
-                        node.test.ops[i] = ast.NotEq()
+    def visit_Name(self, node):
+        node.id = self.scopes[-1].get(node.id, node.id)
         return node
 
-    def visit_JoinedStr(self, node: ast.JoinedStr):
-        """Convert f-string to .format() call."""
-        format_parts: list[str] = []
-        args: list[ast.expr] = []
-
-        for val in node.values:
-            if isinstance(val, ast.Constant) and isinstance(val.value, str):
-                # Escape literal braces for .format()
-                s = val.value.replace("{", "{{").replace("}", "}}")
-                format_parts.append(s)
-            elif isinstance(val, ast.FormattedValue):
-                val.value = self.visit(val.value)
-                if val.format_spec and val.format_spec.values:
-                    spec_parts: list[str] = []
-                    for s in val.format_spec.values:
-                        if isinstance(s, ast.Constant) and isinstance(s.value, str):
-                            spec_parts.append(s.value)
-                        elif isinstance(s, ast.FormattedValue):
-                            spec_parts.append("{}")
-                            s.value = self.visit(s.value)
-                            args.append(s.value)
-                    spec = "".join(spec_parts)
-                    format_parts.append("{{:{}}}".format(spec))
-                else:
-                    format_parts.append("{}")
-                args.append(val.value)
-
-        format_str = "".join(format_parts)
-        return ast.Call(
-            func=ast.Attribute(
-                value=ast.Constant(value=format_str),
-                attr="format",
-                ctx=ast.Load(),
-            ),
-            args=args,
-            keywords=[],
-        )
-
-    def visit_ListComp(self, node: ast.ListComp):
-        """Convert list comprehension to list() with generator expression."""
-        # For expression-level listcomps that aren't in an Assign,
-        # wrap in list(genexpr) to avoid AI fingerprint
+    def visit_AnnAssign(self, node):
         self.generic_visit(node)
-        gen = ast.GeneratorExp(elt=node.elt, generators=node.generators)
-        return ast.Call(
-            func=ast.Name(id="list", ctx=ast.Load()),
-            args=[gen],
-            keywords=[],
-        )
-
-    def visit_Expr(self, node: ast.Expr):
-        self.generic_visit(node)
-        # Strip module-level docstrings if style dislikes them
         if (
-            not self.style.use_docstrings
-            and isinstance(node.value, ast.Constant)
-            and isinstance(node.value.value, str)
+            not self.in_class
+            and not self.style.use_type_hints
+            and node.value is not None
         ):
-            return None
+            return ast.copy_location(
+                ast.Assign(targets=[node.target], value=node.value), node
+            )
         return node
 
 
@@ -425,9 +262,29 @@ def _human_comment(style: StyleProfile, rng) -> str:
         )
     # Adversarial fallback: guarantee a detect-ai human marker
     _MARKERS = [
-        "todo", "fixme", "hack", "xxx", "bug", "broken", "temp", "temporary",
-        "workaround", "kludge", "shit", "fuck", "damn", "crap", "wtf", "ugh",
-        "later", "revisit", "dont forget", "sleep", "3am", "cursed", "pray",
+        "todo",
+        "fixme",
+        "hack",
+        "xxx",
+        "bug",
+        "broken",
+        "temp",
+        "temporary",
+        "workaround",
+        "kludge",
+        "shit",
+        "fuck",
+        "damn",
+        "crap",
+        "wtf",
+        "ugh",
+        "later",
+        "revisit",
+        "dont forget",
+        "sleep",
+        "3am",
+        "cursed",
+        "pray",
         "works on my machine",
     ]
     if not any(m in comment.lower() for m in _MARKERS):
@@ -458,7 +315,9 @@ def _add_comments(source: str, style: StyleProfile, rng) -> str:
         for i, line in enumerate(result):
             if line.strip().startswith("def "):
                 indent = len(line) - len(line.lstrip())
-                result.insert(i, " " * (indent + style.indent_size) + _human_comment(style, rng))
+                result.insert(
+                    i, " " * (indent + style.indent_size) + _human_comment(style, rng)
+                )
                 injected += 1
                 break
         if injected == 0:
@@ -467,149 +326,81 @@ def _add_comments(source: str, style: StyleProfile, rng) -> str:
     return "\n".join(result)
 
 
-def _randomize_quotes(source: str, style: StyleProfile, rng) -> str:
-    try:
-        tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
-    except (IndentationError, Exception):
-        return source
-
-    new_tokens = []
-    for tok in tokens:
-        t_type, t_string, start, end, line = tok
-        if t_type == tokenize.STRING and len(t_string) >= 2:
-            if t_string.startswith(('"""', "'''")):
-                new_tokens.append(tok)
-                continue
-            prefix = ""
-            body = t_string
-            if len(body) > 1 and body[0] not in "\"'" and body[1] in "\"'":
-                prefix = body[0]
-                body = body[1:]
-            q = body[0]
-            inner = body[1:-1]
-            if q == '"' and "'" not in inner and rng.random() < 0.65:
-                new_tokens.append(
-                    (t_type, prefix + "'" + inner + "'", start, end, line)  # type: ignore[arg-type]
-                )
-            elif q == "'" and '"' not in inner and rng.random() < 0.65:
-                new_tokens.append(
-                    (t_type, prefix + '"' + inner + '"', start, end, line)  # type: ignore[arg-type]
-                )
-            else:
-                new_tokens.append(tok)
-        else:
-            new_tokens.append(tok)
-
-    try:
-        return tokenize.untokenize(new_tokens)
-    except ValueError:
-        return source
-
-
 def _messy_spacing(source: str, style: StyleProfile, rng) -> str:
-    operators = (
-        "==",
-        "!=",
-        "<=",
-        ">=",
-        "//",
-        "**",
-        "->",
-        ":=",
+    lines = source.split("\n")
+    operators = {
         "=",
         "+",
         "-",
         "*",
         "/",
-        "%",
+        "==",
+        "!=",
         "<",
         ">",
-    )
-    lines = []
-    for raw_line in source.split("\n"):
-        line_chars = []
-        in_string = None
-        i = 0
-        while i < len(raw_line):
-            ch = raw_line[i]
-            if ch in "\"'":
-                if raw_line.startswith('"""', i) or raw_line.startswith("'''", i):
-                    if in_string is None:
-                        in_string = raw_line[i : i + 3]
-                    elif in_string == raw_line[i : i + 3]:
-                        in_string = None
-                    line_chars.append(raw_line[i : i + 3])
-                    i += 3
-                    continue
-                if in_string is None:
-                    in_string = ch
-                elif in_string == ch and (i == 0 or raw_line[i - 1] != "\\"):
-                    in_string = None
-                line_chars.append(ch)
-                i += 1
-                continue
-
-            if in_string is None:
-                matched = False
-                for op in operators:
-                    if raw_line.startswith(op, i):
-                        if rng.random() < 0.35:
-                            # Bias toward none/tight to create inconsistency vs spaced ops
-                            style_choice = rng.choice(["none", "none", "both", "left"])
-                            if style_choice == "both":
-                                line_chars.append(" " + op + " ")
-                            elif style_choice == "left":
-                                line_chars.append(" " + op)
-                            elif style_choice == "right":
-                                line_chars.append(op + " ")
-                            else:
-                                line_chars.append(op)
-                        else:
-                            line_chars.append(op)
-                        i += len(op)
-                        matched = True
-                        break
-                if matched:
-                    continue
-
-            line_chars.append(ch)
-            i += 1
-        lines.append("".join(line_chars))
+        "<=",
+        ">=",
+        "//",
+        "**",
+        "<<",
+        ">>",
+        "+=",
+        "-=",
+        ":=",
+        "->",
+    }
+    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+    for token in reversed(list(tokens)):
+        if token.type != tokenize.OP or token.string not in operators:
+            continue
+        row, start = token.start
+        end = token.end[1]
+        line = lines[row - 1]
+        tight = style.operator_spacing == "tight" or (
+            style.operator_spacing == "mixed" and rng.random() < 0.5
+        )
+        if tight and start and line[start - 1 : end + 1] == f" {token.string} ":
+            lines[row - 1] = line[: start - 1] + token.string + line[end + 1 :]
     return "\n".join(lines)
 
 
-def _trailing_whitespace(source: str, style: StyleProfile, rng) -> str:
-    lines = source.split("\n")
-    result = []
-    for line in lines:
-        result.append(line)
-        if line.strip() and rng.random() < 0.28:
-            result[-1] = line + " " * rng.randint(1, 4)
-    return "\n".join(result)
+def normalize_python(source: str) -> str:
+    """Normalize layout only, preserving multiline literals and explicit continuations."""
+    source = source.replace("\r\n", "\n").replace("\r", "\n")
+    original = ast.dump(ast.parse(source))
+    protected = set()
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.start[0] < token.end[0]:
+            protected.update(range(token.start[0], token.end[0]))
+    lines = []
+    blanks = 0
+    for number, line in enumerate(source.split("\n"), 1):
+        if number not in protected:
+            line = line.rstrip(" \t")
+        blanks = blanks + 1 if not line else 0
+        if number in protected or blanks <= 2:
+            lines.append(line)
+    result = "\n".join(lines).rstrip("\n") + "\n" if source else ""
+    try:
+        if ast.dump(ast.parse(result)) != original:
+            result = source
+    except SyntaxError:
+        result = source
+    compile(result, "<deai>", "exec")
+    return result
 
 
-def _extra_newlines(source: str, style: StyleProfile, rng) -> str:
-    lines = source.split("\n")
-    result = []
-    for line in lines:
-        result.append(line)
-        if line.strip() == "" and rng.random() < 0.15:
-            result.append("")
-    return "\n".join(result)
-
-
-def humanize_python(
-    source: str, style: StyleProfile, seed: Optional[int] = None
-) -> str:
+def humanize_python(source: str, style: StyleProfile, seed: int | None = None) -> str:
     rng = random.Random(seed)
-    tree = ast.parse(source)
-    transformer = _StyleTransformer(style, rng)
-    tree = transformer.visit(tree)
-    ast.fix_missing_locations(tree)
-    new_source = ast.unparse(tree)
-    new_source = _add_comments(new_source, style, rng)
-    new_source = _randomize_quotes(new_source, style, rng)
-    new_source = _messy_spacing(new_source, style, rng)
-    new_source = _trailing_whitespace(new_source, style, rng)
-    new_source = _extra_newlines(new_source, style, rng)
-    return new_source
+    compile(source, "<deai>", "exec")
+    tree = _StyleTransformer(style, rng).visit(ast.parse(source))
+    baseline = ast.unparse(ast.fix_missing_locations(tree))
+    try:
+        result = _messy_spacing(_add_comments(baseline, style, rng), style, rng)
+        compile(result, "<deai>", "exec")
+        if ast.dump(ast.parse(result)) == ast.dump(tree):
+            return result
+    except (SyntaxError, tokenize.TokenError, ValueError):
+        pass
+    compile(baseline, "<deai>", "exec")
+    return baseline

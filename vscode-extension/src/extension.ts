@@ -26,8 +26,12 @@ export function activate(context: vscode.ExtensionContext) {
         },
         async () => {
           try {
+            const version = editor.document.version;
             const result = await humanizeCode(text);
-            editor.edit((editBuilder) => {
+            if (editor.document.version !== version) {
+              throw new Error('Document changed during processing');
+            }
+            await editor.edit((editBuilder) => {
               editBuilder.replace(selection, result);
             });
             vscode.window.showInformationMessage('✅ Selection humanized');
@@ -59,12 +63,16 @@ export function activate(context: vscode.ExtensionContext) {
         },
         async () => {
           try {
+            const version = editor.document.version;
             const result = await humanizeCode(text);
+            if (editor.document.version !== version) {
+              throw new Error('Document changed during processing');
+            }
             const fullRange = new vscode.Range(
               document.positionAt(0),
               document.positionAt(text.length)
             );
-            editor.edit((editBuilder) => {
+            await editor.edit((editBuilder) => {
               editBuilder.replace(fullRange, result);
             });
             vscode.window.showInformationMessage('✅ File humanized');

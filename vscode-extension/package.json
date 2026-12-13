@@ -2,7 +2,7 @@
   "name": "deai-vscode",
   "displayName": "deai — Make AI Code Look Human",
   "description": "Style anonymizer for AI-generated code. Transform your code to look hand-written directly in VS Code.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "zll",
   "engines": {
     "vscode": "^1.80.0"

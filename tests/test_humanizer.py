@@ -1,6 +1,5 @@
 """Tests for HumanizerContext utilities."""
 
-import random
 
 from deai.humanizer import HumanizerContext
 from deai.styles import STYLES
@@ -23,7 +22,6 @@ def test_choice_and_randint():
 
 
 def test_human_name_respects_naming_style():
-    rng = random.Random(1)
     short_style = STYLES["veteran"]  # naming_style == "short"
     mixed_style = STYLES["junior"]  # naming_style == "mixed"
 

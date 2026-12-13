@@ -17,15 +17,19 @@ export function humanizeCode(source: string): Promise<string> {
   const style = config.get<string>('style', 'random');
 
   return new Promise((resolve, reject) => {
-    const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
-    const cwd = workspaceFolder ? workspaceFolder.uri.fsPath : process.cwd();
-
-    const script = buildPythonScript(source, engine, style, config);
-
-    const python = spawn('python', ['-c', script], {
-      cwd,
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
-    });
+    const provider = config.get<string>('provider', 'openai');
+    const preset = PROVIDER_DEFAULTS[provider] || PROVIDER_DEFAULTS.custom;
+    const options = engine === 'ai' ? {
+      provider,
+      api_key: config.get<string>('apiKey', ''),
+      base_url: config.get<string>('baseUrl', '') || preset.base_url,
+      model: config.get<string>('model', '') || preset.model,
+    } : {};
+    const python = spawn('python', ['-I', '-m', 'deai', 'humanize', '--stdin']);
+    python.stdin.on('error', reject);
+    python.stdin.end(JSON.stringify({ source, engine, style, ...options }), 'utf8');
+    python.stdout.setEncoding('utf8');
+    python.stderr.setEncoding('utf8');
 
     let stdout = '';
     let stderr = '';
@@ -45,13 +49,13 @@ export function humanizeCode(source: string): Promise<string> {
       }
       try {
         const result = JSON.parse(stdout.trim());
-        if (result.error) {
-          reject(new Error(result.error));
+        if (typeof result?.output !== 'string') {
+          reject(new Error(result?.error || 'Invalid deai response'));
         } else {
           resolve(result.output);
         }
       } catch {
-        resolve(stdout.trim());
+        reject(new Error('Invalid JSON from deai CLI'));
       }
     });
 
@@ -59,66 +63,4 @@ export function humanizeCode(source: string): Promise<string> {
       reject(new Error('Failed to run Python: ' + err.message + '. Make sure deai is installed: pip install deai'));
     });
   });
-}
-
-function buildPythonScript(source: string, engine: string, style: string, config: vscode.WorkspaceConfiguration): string {
-  const escapedSource = JSON.stringify(source);
-  const seed = Math.floor(Math.random() * 1000000);
-  const projectRoot = process.cwd().replace(/\\/g, '\\\\');
-
-  if (engine === 'ai') {
-    const provider = config.get<string>('provider', 'openai');
-    const apiKey = config.get<string>('apiKey', '');
-    const baseUrl = config.get<string>('baseUrl', '');
-    const model = config.get<string>('model', '');
-    const preset = PROVIDER_DEFAULTS[provider] || PROVIDER_DEFAULTS.custom;
-    const finalBaseUrl = baseUrl || preset.base_url;
-    const finalModel = model || preset.model;
-
-    const lines = [
-      'import json, random, sys',
-      "sys.path.insert(0, r'" + projectRoot + "')",
-      'from deai.ai_humanizer import humanize_with_ai',
-      'from deai.styles import STYLES, pick_style',
-      '',
-      'source = ' + escapedSource,
-      'style_name = ' + JSON.stringify(style),
-      'seed = ' + seed,
-      'rng = random.Random(seed)',
-      "style = pick_style(rng) if style_name == 'random' or style_name not in STYLES else STYLES[style_name]",
-      '',
-      'try:',
-      '    result = humanize_with_ai(',
-      '        source, style,',
-      '        api_key=' + (apiKey ? JSON.stringify(apiKey) : 'None') + ',',
-      '        base_url=' + (finalBaseUrl ? JSON.stringify(finalBaseUrl) : 'None') + ',',
-      '        model=' + (finalModel ? JSON.stringify(finalModel) : 'None') + ',',
-      '        provider=' + JSON.stringify(provider),
-      '    )',
-      '    print(json.dumps({"output": result}))',
-      'except Exception as e:',
-      '    print(json.dumps({"error": str(e)}))',
-    ];
-    return lines.join('\n');
-  }
-
-  const lines = [
-    'import json, random, sys',
-    "sys.path.insert(0, r'" + projectRoot + "')",
-    'from deai.languages.python import humanize_python',
-    'from deai.styles import STYLES, pick_style',
-    '',
-    'source = ' + escapedSource,
-    'style_name = ' + JSON.stringify(style),
-    'seed = ' + seed,
-    'rng = random.Random(seed)',
-    "style = pick_style(rng) if style_name == 'random' or style_name not in STYLES else STYLES[style_name]",
-    '',
-    'try:',
-    '    result = humanize_python(source, style, seed)',
-    '    print(json.dumps({"output": result}))',
-    'except Exception as e:',
-    '    print(json.dumps({"error": str(e)}))',
-  ];
-  return lines.join('\n');
 }

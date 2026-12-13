@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deai"
-version = "0.1.1"
+version = "0.2.0"
 description = "Project documentation and software copyright material pack generator."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -27,8 +27,10 @@ classifiers = [
 dependencies = ["python-docx>=1.1.2"]
 
 [project.optional-dependencies]
+pdf = ["reportlab>=4.0"]
+audit = ["detect-ai>=0.2.0"]
 web = ["flask", "openai", "gunicorn>=21.0.0"]
-dev = ["pytest", "black", "mypy"]
+dev = ["pytest", "black", "mypy", "ruff", "flask", "reportlab>=4.0", "pymupdf>=1.24.3"]
 
 [project.scripts]
 deai = "deai.cli:main"

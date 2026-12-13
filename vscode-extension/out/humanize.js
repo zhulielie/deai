@@ -17,13 +17,19 @@ function humanizeCode(source) {
     const engine = config.get('engine', 'ast');
     const style = config.get('style', 'random');
     return new Promise((resolve, reject) => {
-        const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
-        const cwd = workspaceFolder ? workspaceFolder.uri.fsPath : process.cwd();
-        const script = buildPythonScript(source, engine, style, config);
-        const python = (0, child_process_1.spawn)('python', ['-c', script], {
-            cwd,
-            env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
-        });
+        const provider = config.get('provider', 'openai');
+        const preset = PROVIDER_DEFAULTS[provider] || PROVIDER_DEFAULTS.custom;
+        const options = engine === 'ai' ? {
+            provider,
+            api_key: config.get('apiKey', ''),
+            base_url: config.get('baseUrl', '') || preset.base_url,
+            model: config.get('model', '') || preset.model,
+        } : {};
+        const python = (0, child_process_1.spawn)('python', ['-I', '-m', 'deai', 'humanize', '--stdin']);
+        python.stdin.on('error', reject);
+        python.stdin.end(JSON.stringify({ source, engine, style, ...options }), 'utf8');
+        python.stdout.setEncoding('utf8');
+        python.stderr.setEncoding('utf8');
         let stdout = '';
         let stderr = '';
         python.stdout.on('data', (data) => {
@@ -39,78 +45,20 @@ function humanizeCode(source) {
             }
             try {
                 const result = JSON.parse(stdout.trim());
-                if (result.error) {
-                    reject(new Error(result.error));
+                if (typeof result?.output !== 'string') {
+                    reject(new Error(result?.error || 'Invalid deai response'));
                 }
                 else {
                     resolve(result.output);
                 }
             }
             catch {
-                resolve(stdout.trim());
+                reject(new Error('Invalid JSON from deai CLI'));
             }
         });
         python.on('error', (err) => {
             reject(new Error('Failed to run Python: ' + err.message + '. Make sure deai is installed: pip install deai'));
         });
     });
-}
-function buildPythonScript(source, engine, style, config) {
-    const escapedSource = JSON.stringify(source);
-    const seed = Math.floor(Math.random() * 1000000);
-    const projectRoot = process.cwd().replace(/\\/g, '\\\\');
-    if (engine === 'ai') {
-        const provider = config.get('provider', 'openai');
-        const apiKey = config.get('apiKey', '');
-        const baseUrl = config.get('baseUrl', '');
-        const model = config.get('model', '');
-        const preset = PROVIDER_DEFAULTS[provider] || PROVIDER_DEFAULTS.custom;
-        const finalBaseUrl = baseUrl || preset.base_url;
-        const finalModel = model || preset.model;
-        const lines = [
-            'import json, random, sys',
-            "sys.path.insert(0, r'" + projectRoot + "')",
-            'from deai.ai_humanizer import humanize_with_ai',
-            'from deai.styles import STYLES, pick_style',
-            '',
-            'source = ' + escapedSource,
-            'style_name = ' + JSON.stringify(style),
-            'seed = ' + seed,
-            'rng = random.Random(seed)',
-            "style = pick_style(rng) if style_name == 'random' or style_name not in STYLES else STYLES[style_name]",
-            '',
-            'try:',
-            '    result = humanize_with_ai(',
-            '        source, style,',
-            '        api_key=' + (apiKey ? JSON.stringify(apiKey) : 'None') + ',',
-            '        base_url=' + (finalBaseUrl ? JSON.stringify(finalBaseUrl) : 'None') + ',',
-            '        model=' + (finalModel ? JSON.stringify(finalModel) : 'None') + ',',
-            '        provider=' + JSON.stringify(provider),
-            '    )',
-            '    print(json.dumps({"output": result}))',
-            'except Exception as e:',
-            '    print(json.dumps({"error": str(e)}))',
-        ];
-        return lines.join('\n');
-    }
-    const lines = [
-        'import json, random, sys',
-        "sys.path.insert(0, r'" + projectRoot + "')",
-        'from deai.languages.python import humanize_python',
-        'from deai.styles import STYLES, pick_style',
-        '',
-        'source = ' + escapedSource,
-        'style_name = ' + JSON.stringify(style),
-        'seed = ' + seed,
-        'rng = random.Random(seed)',
-        "style = pick_style(rng) if style_name == 'random' or style_name not in STYLES else STYLES[style_name]",
-        '',
-        'try:',
-        '    result = humanize_python(source, style, seed)',
-        '    print(json.dumps({"output": result}))',
-        'except Exception as e:',
-        '    print(json.dumps({"error": str(e)}))',
-    ];
-    return lines.join('\n');
 }
 //# sourceMappingURL=humanize.js.map

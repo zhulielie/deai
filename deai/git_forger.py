@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import datetime
 import random
+import shlex
 from pathlib import Path
-from typing import List, Optional
 
 COMMIT_POOLS = {
     "feature": [
@@ -90,8 +90,8 @@ def generate_commits(
     start_date: datetime.date,
     end_date: datetime.date,
     count: int = 30,
-    seed: Optional[int] = None,
-) -> List[dict]:
+    seed: int | None = None,
+) -> list[dict]:
     """Generate a list of fake commits with realistic timestamps."""
     rng = random.Random(seed)
     total_days = max(1, (end_date - start_date).days)
@@ -134,7 +134,7 @@ def generate_commits(
 
 
 def write_forge_script(
-    commits: List[dict],
+    commits: list[dict],
     output_path: str = "forge_commits.sh",
     repo_path: str = ".",
 ) -> str:
@@ -142,7 +142,7 @@ def write_forge_script(
     lines = [
         "#!/bin/bash",
         "set -e",
-        f'cd "{repo_path}"',
+        f'cd -- {shlex.quote(str(repo_path))}',
         "",
         "# Make sure repo is initialized",
         "if [ ! -d .git ]; then git init; fi",
@@ -152,10 +152,10 @@ def write_forge_script(
     ]
     for c in commits:
         iso = c["datetime"].strftime("%Y-%m-%dT%H:%M:%S")
-        msg = c["message"].replace('"', '\\"')
+        msg = shlex.quote(c["message"])
         lines.append(
-            f'GIT_AUTHOR_DATE="{iso}" GIT_COMMITTER_DATE="{iso}" '
-            f'git commit --allow-empty -m "{msg}"'
+            f"GIT_AUTHOR_DATE={shlex.quote(iso)} GIT_COMMITTER_DATE={shlex.quote(iso)} "
+            f"git commit --allow-empty -m {msg}"
         )
     lines.append("")
 

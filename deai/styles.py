@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import List
 
 
 @dataclass
@@ -42,17 +41,17 @@ class StyleProfile:
     private_prefix_rate: float  # prepend _ to functions
 
     # Optional vocabulary injected into comments
-    curse_words: List[str] = field(default_factory=list)
-    todo_phrases: List[str] = field(default_factory=list)
-    hack_phrases: List[str] = field(default_factory=list)
-    confessions: List[str] = field(default_factory=list)
+    curse_words: list[str] = field(default_factory=list)
+    todo_phrases: list[str] = field(default_factory=list)
+    hack_phrases: list[str] = field(default_factory=list)
+    confessions: list[str] = field(default_factory=list)
 
     # Optional naming decorations
-    name_prefixes: List[str] = field(default_factory=list)
-    name_suffixes: List[str] = field(default_factory=list)
+    name_prefixes: list[str] = field(default_factory=list)
+    name_suffixes: list[str] = field(default_factory=list)
 
 
-def pick_style(rng, allowed: List[str] | None = None) -> StyleProfile:
+def pick_style(rng, allowed: list[str] | None = None) -> StyleProfile:
     """Pick a random style profile."""
     pool = {k: v for k, v in STYLES.items() if allowed is None or k in allowed}
     if not pool:

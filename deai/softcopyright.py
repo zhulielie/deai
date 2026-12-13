@@ -8,16 +8,19 @@ project into a consistent documentation pack.
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
-import math
+import os
 import re
+import stat
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from docx import Document
-from docx.enum.table import WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
@@ -41,16 +44,12 @@ SOURCE_EXTENSIONS = {
     ".txt": "Text",
 }
 
-CODE_MATERIAL_EXTENSIONS = {
-    ".py",
-    ".js",
-    ".jsx",
-    ".ts",
-    ".tsx",
-    ".vue",
-    ".html",
-    ".css",
-    ".scss",
+SOURCE_EXTENSIONS.update({
+    ".pyw": "Python", ".mjs": "JavaScript", ".cjs": "JavaScript", ".kt": "Kotlin",
+    ".java": "Java", ".cs": "C#", ".swift": "Swift", ".go": "Go", ".ps1": "PowerShell",
+})
+CODE_MATERIAL_EXTENSIONS = set(SOURCE_EXTENSIONS) - {
+    ".json", ".toml", ".ini", ".cfg", ".yaml", ".yml", ".txt",
 }
 
 SKIP_DIRS = {
@@ -59,7 +58,7 @@ SKIP_DIRS = {
     ".mypy_cache",
     ".pytest_cache",
     "__pycache__",
-    "node_modules",
+    "node_modules", "vendor", "third_party", "miniprogram_npm", "out",
     "dist",
     "build",
     ".venv",
@@ -76,23 +75,8 @@ SKIP_FILENAMES = {
     "yarn.lock",
 }
 
-SKIP_SUFFIXES = {
-    ".pyc",
-    ".pyo",
-    ".db",
-    ".sqlite",
-    ".sqlite3",
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".gif",
-    ".webp",
-    ".ico",
-}
-
 CODE_MATERIAL_EXCLUDED_FILENAMES = {
-    "__init__.py",
-    "index.html",
+    "settings.py", "config.py",
     "package.json",
     "vite.config.js",
 }
@@ -126,6 +110,7 @@ class FileStat:
     language: str
     lines: int
     size_bytes: int
+    sha256: str = ""
 
 
 @dataclass
@@ -148,6 +133,7 @@ class ProjectScan:
     module_details: list[ModuleInfo]
     entrypoints: list[str]
     files: list[FileStat]
+    source_lines: int = 0
 
 
 @dataclass
@@ -171,7 +157,7 @@ class ProjectMetadata:
     software_category: str = "应用软件"
     browser_url: str = "http://localhost:5173"
     login_account: str = "admin"
-    login_password: str = "123456"
+    login_password: str = ""
 
 
 @dataclass
@@ -194,33 +180,42 @@ CHINESE_TEXT_PATTERN = re.compile(
 )
 
 
-def _is_skipped(path: Path) -> bool:
-    if any(part in SKIP_DIRS for part in path.parts):
-        return True
-    if path.name.lower() in SKIP_FILENAMES:
-        return True
-    if path.suffix.lower() in SKIP_SUFFIXES:
-        return True
-    return path.suffix.lower() not in SOURCE_EXTENSIONS
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        return not (path.is_symlink() or getattr(path.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT) and path.resolve().is_relative_to(root)
+    except (OSError, RuntimeError):
+        return False
+
+
+def _include_dir(path: Path, root: Path) -> bool:
+    name = path.name.casefold()
+    return name not in SKIP_DIRS and not name.startswith("_baseline_") and _inside(path, root)
 
 
 def _iter_source_files(root: Path) -> Iterable[Path]:
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
+    for folder, dirs, files in os.walk(root):
+        base = Path(folder)
+        dirs[:] = sorted(name for name in dirs if _include_dir(base / name, root))
+        for filename in sorted(files):
+            path = base / filename
+            name = filename.casefold()
+            if name in SKIP_FILENAMES or name.endswith((".min.js", ".bundle.js")):
+                continue
+            if path.suffix.lower() in SOURCE_EXTENSIONS and _inside(path, root) and path.is_file():
+                yield path
+
+
+def _decode(data: bytes) -> str:
+    for encoding in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
             continue
-        rel = path.relative_to(root)
-        if _is_skipped(rel):
-            continue
-        yield path
+    return data.decode("utf-8", errors="replace")
 
 
 def _read_text(path: Path) -> str:
-    for encoding in ("utf-8", "utf-8-sig", "gb18030"):
-        try:
-            return path.read_text(encoding=encoding)
-        except UnicodeDecodeError:
-            continue
-    return path.read_text(encoding="utf-8", errors="ignore")
+    return _decode(path.read_bytes())
 
 
 def _detect_modules(root: Path) -> list[str]:
@@ -265,8 +260,10 @@ def _detect_module_details(root: Path) -> list[ModuleInfo]:
     frontend_views = root / "frontend" / "src" / "views"
     backend_routers = root / "backend" / "routers"
 
-    if frontend_views.exists():
+    if _inside(frontend_views, root):
         for file in sorted(frontend_views.glob("*.vue")):
+            if not _inside(file, root) or not file.is_file():
+                continue
             rel = file.relative_to(root).as_posix()
             terms = _extract_visible_terms(_read_text(file))
             title = (
@@ -276,16 +273,18 @@ def _detect_module_details(root: Path) -> list[ModuleInfo]:
             )
             modules.append(ModuleInfo(title, "前端页面", rel, terms))
 
-    if backend_routers.exists():
+    if _inside(backend_routers, root):
         for file in sorted(backend_routers.glob("*.py")):
             if file.name == "__init__.py":
+                continue
+            if not _inside(file, root) or not file.is_file():
                 continue
             rel = file.relative_to(root).as_posix()
             modules.append(ModuleInfo(file.stem, "后端接口", rel, []))
 
     if not modules:
         for child in sorted(root.iterdir()):
-            if child.is_dir() and child.name not in SKIP_DIRS:
+            if child.is_dir() and _include_dir(child, root):
                 modules.append(ModuleInfo(child.name, "目录模块", child.name, []))
 
     return modules[:40]
@@ -301,7 +300,7 @@ def _detect_entrypoints(root: Path) -> list[str]:
         "README.md",
         "README.zh-CN.md",
     ]
-    return [name for name in candidates if (root / name).exists()]
+    return [name for name in candidates if _inside(root / name, root)]
 
 
 def _looks_like_project(path: Path) -> bool:
@@ -313,7 +312,7 @@ def _looks_like_project(path: Path) -> bool:
         "pyproject.toml",
         "requirements.txt",
     ]
-    return path.is_dir() and any((path / marker).exists() for marker in markers)
+    return path.is_dir() and (any(_inside(path / marker, path) for marker in markers) or any(item.suffix.lower() in CODE_MATERIAL_EXTENSIONS for item in _iter_source_files(path)))
 
 
 def _safe_dir_name(name: str) -> str:
@@ -394,14 +393,16 @@ def load_material_config(
     fallback: ProjectMetadata | None = None,
 ) -> MaterialConfig:
     config_path = Path(path).resolve()
-    data = json.loads(config_path.read_text(encoding="utf-8"))
+    data = json.loads(config_path.read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict):
-        raise ValueError("material config must be a JSON object")
+        raise TypeError("material config must be a JSON object")
 
+    if not isinstance(data.get("defaults", {}), dict):
+        raise TypeError("material config defaults must be an object")
     defaults = _metadata_from_mapping(data.get("defaults", {}), fallback)
     raw_projects = data.get("projects", {})
     if not isinstance(raw_projects, dict):
-        raise ValueError("material config 'projects' must be a JSON object")
+        raise TypeError("material config 'projects' must be a JSON object")
 
     projects: dict[str, ProjectMetadata] = {}
     for project_name, project_data in raw_projects.items():
@@ -426,7 +427,7 @@ def _resolve_metadata(
     software_category: str = "应用软件",
     browser_url: str = "http://localhost:5173",
     login_account: str = "admin",
-    login_password: str = "123456",
+    login_password: str = "",
 ) -> ProjectMetadata:
     if metadata is not None:
         resolved = ProjectMetadata(**asdict(metadata))
@@ -481,13 +482,23 @@ def scan_project(root: str | Path, project_name: str | None = None) -> ProjectSc
     total_lines = 0
     total_size = 0
 
+    seen = set()
+    if not root_path.is_dir():
+        raise ValueError("Input must be a directory")
     for path in _iter_source_files(root_path):
         rel = path.relative_to(root_path).as_posix()
-        text = _read_text(path)
+        data = path.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        text = _decode(data)
         line_count = len(text.splitlines())
         language = SOURCE_EXTENSIONS.get(path.suffix.lower(), "Other")
-        size = path.stat().st_size
-        files.append(FileStat(rel, language, line_count, size))
+        size = len(data)
+        item = FileStat(rel, language, line_count, size, digest)
+        key = (digest, _is_code_material_candidate(item))
+        if key in seen:
+            continue
+        seen.add(key)
+        files.append(item)
         languages[language] = languages.get(language, 0) + line_count
         total_lines += line_count
         total_size += size
@@ -503,6 +514,7 @@ def scan_project(root: str | Path, project_name: str | None = None) -> ProjectSc
         module_details=_detect_module_details(root_path),
         entrypoints=_detect_entrypoints(root_path),
         files=files,
+        source_lines=sum(item.lines for item in files if _is_code_material_candidate(item)),
     )
 
 
@@ -514,6 +526,7 @@ def _is_code_material_candidate(file_stat: FileStat) -> bool:
         file_stat.lines > 0
         and suffix in CODE_MATERIAL_EXTENSIONS
         and name not in CODE_MATERIAL_EXCLUDED_FILENAMES
+        and ".config." not in name and not name.startswith("config.")
     )
 
 
@@ -546,85 +559,43 @@ def _code_material_rank(file_stat: FileStat) -> tuple[int, str]:
 
 def _select_code_material_files(scan: ProjectScan) -> list[FileStat]:
     candidates = [item for item in scan.files if _is_code_material_candidate(item)]
-    if not candidates:
-        return scan.files
-
-    ranked = sorted(candidates, key=_code_material_rank)
-    selected: list[FileStat] = [
-        item for item in ranked if _code_material_rank(item)[0] < 90
-    ]
-
-    selected_paths = {item.path for item in selected}
-    selected_lines = sum(item.lines for item in selected)
-    if selected_lines < MIN_CODE_MATERIAL_LINES:
-        for item in ranked:
-            if item.path in selected_paths:
-                continue
-            selected.append(item)
-            selected_paths.add(item.path)
-            selected_lines += item.lines
-            if selected_lines >= MIN_CODE_MATERIAL_LINES:
-                break
-
-    return selected or ranked
+    return sorted(candidates, key=_code_material_rank)
 
 
-def _source_blocks(
-    root: Path, scan: ProjectScan, file_stats: list[FileStat] | None = None
-) -> list[str]:
-    blocks: list[str] = []
-    for file_stat in file_stats or scan.files:
-        path = root / file_stat.path
-        text = _read_text(path)
-        blocks.append(f"\n\n# ===== FILE: {file_stat.path} =====\n{text.rstrip()}\n")
-    return blocks
+def _source_text(root: Path, item: FileStat) -> str:
+    path = root / item.path
+    if not _inside(path, root):
+        raise ValueError("Unsafe source path")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != item.sha256:
+        raise RuntimeError("Source changed during export; rescan required")
+    return _decode(data)
 
 
-def _source_lines(
-    root: Path, scan: ProjectScan, file_stats: list[FileStat] | None = None
-) -> tuple[list[str], list[str]]:
-    lines: list[str] = []
-    source_files: list[str] = []
-    for file_stat in file_stats or scan.files:
-        path = root / file_stat.path
-        source_files.append(file_stat.path)
-        lines.append(f"# ===== FILE: {file_stat.path} =====")
-        lines.extend(_read_text(path).rstrip().splitlines())
-        lines.append("")
-    return lines, source_files
+def _source_blocks(root: Path, scan: ProjectScan, file_stats: list[FileStat]) -> list[str]:
+    return [f"# ===== FILE: {item.path} =====\n{_source_text(root, item).rstrip()}" for item in file_stats]
 
 
 def build_code_materials(root: str | Path, scan: ProjectScan) -> list[CodeMaterial]:
     root_path = Path(root).resolve()
-    selected_files = _select_code_material_files(scan)
-    lines, source_files = _source_lines(root_path, scan, selected_files)
-    page_count = math.ceil(max(len(lines), 1) / LINES_PER_PAGE)
+    selected = _select_code_material_files(scan)
+    limit = CODE_PAGE_LIMIT * LINES_PER_PAGE
+    markers = scan.source_lines + len(selected) <= 2 * limit
+    lines = []
+    origins = []
+    for item in selected:
+        block = _source_text(root_path, item).splitlines()
+        if markers:
+            block.insert(0, f"# ===== FILE: {item.path} =====")
+        lines.extend(block)
+        origins.extend([item.path] * len(block))
 
-    if page_count >= CODE_PAGE_LIMIT * 2:
-        material_line_count = CODE_PAGE_LIMIT * LINES_PER_PAGE
-        return [
-            CodeMaterial(
-                "前30页",
-                "代码-前30页",
-                lines[:material_line_count],
-                source_files,
-            ),
-            CodeMaterial(
-                "后30页",
-                "代码-后30页",
-                lines[-material_line_count:],
-                source_files,
-            ),
-        ]
+    def material(label, span):
+        return CodeMaterial(label, f"代码-{label}", lines[span], list(dict.fromkeys(origins[span])))
 
-    return [
-        CodeMaterial(
-            "全部",
-            "代码-全部",
-            lines,
-            source_files,
-        )
-    ]
+    if len(lines) > 2 * limit:
+        return [material("前30页", slice(limit)), material("后30页", slice(-limit, None))]
+    return [material("全部", slice(None))] if lines else []
 
 
 def _build_code_text(scan: ProjectScan, material: CodeMaterial) -> str:
@@ -1073,7 +1044,7 @@ def build_operation_manual(scan: ProjectScan, metadata: ProjectMetadata) -> str:
 
 ## 六、登录方式
 
-系统默认管理员账号为 {metadata.login_account}，默认密码为 {metadata.login_password}。用户打开登录页后输入账号密码并点击登录，验证通过后进入首页。若页面长时间无响应，应先确认后端服务是否正常运行，再确认前端访问地址和端口是否填写正确。
+系统默认管理员账号为 {metadata.login_account}，密码由申请人现场填写/脱敏处理。用户打开登录页后输入账号密码并点击登录，验证通过后进入首页。若页面长时间无响应，应先确认后端服务是否正常运行，再确认前端访问地址和端口是否填写正确。
 
 ## 七、常用操作流程
 
@@ -1221,7 +1192,7 @@ def build_screenshot_guide(scan: ProjectScan, metadata: ProjectMetadata) -> str:
 ## 三、截图准备
 
 1. 先启动后端服务，再启动前端页面服务。
-2. 使用浏览器访问系统地址 `{metadata.browser_url}`，登录账号为 {metadata.login_account}，密码为 {metadata.login_password}。
+2. 使用浏览器访问系统地址 `{metadata.browser_url}`，登录账号为 {metadata.login_account}，密码由申请人现场填写/脱敏处理。
 3. 浏览器缩放建议保持 100%，窗口宽度建议不低于 1366 像素。
 4. 截图时保留完整浏览器界面，特别是地址栏、页面标题、左侧菜单、主要数据区域和操作按钮。
 5. 不要截取开发工具、命令行窗口、空白页面、错误提示页面或被弹窗遮挡的页面。
@@ -1264,7 +1235,7 @@ def build_application_info(scan: ProjectScan, metadata: ProjectMetadata) -> str:
 | 硬件环境 | 普通 PC 或服务器 |
 | 软件环境 | Windows/macOS/Linux、Python 3.10+、Node.js、SQLite |
 | 编程语言 | {", ".join(scan.languages.keys())} |
-| 源代码行数 | {scan.total_lines} |
+| 源代码行数 | {scan.source_lines} |
 | 默认访问地址 | {metadata.browser_url} |
 | 默认登录账号 | {metadata.login_account} |
 
@@ -1304,7 +1275,7 @@ def build_submission_issues(
                 "待确认", "首次发表日期", "已发表软件需要补充首次发表日期和发表地点。"
             )
         )
-    if scan.total_lines < 300:
+    if scan.source_lines < 300:
         issues.append(
             SubmissionIssue(
                 "提示",
@@ -1338,7 +1309,9 @@ def build_submission_issues(
                 "未识别到后端 main/app 入口，请在操作手册中补充实际启动方式。",
             )
         )
-    if not code_materials or len(code_materials[0].lines) < MIN_CODE_MATERIAL_LINES:
+    if not code_materials:
+        issues.append(SubmissionIssue("风险", "无正式源码", "请补充源程序，配置文件不计入源码。"))
+    elif len(code_materials[0].lines) < MIN_CODE_MATERIAL_LINES:
         issues.append(
             SubmissionIssue(
                 "提示",
@@ -1403,6 +1376,80 @@ def build_submission_check(
 """
 
 
+def _output_path(root: Path, output: str | Path) -> Path:
+    destination = Path(output).resolve()
+    if not root.is_dir() or destination.is_relative_to(root):
+        raise ValueError("Use a valid input directory and place output outside it")
+    return destination
+
+
+_SENSITIVE = {
+    "内网 IP": re.compile(r"\b192\.168(?:\.\d{1,3}){2}\b"),
+    "个人手机号": re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)"),
+    "明文密码/API Token": re.compile(
+        r"(?i)(?:password|passwd|pwd|密码|(?:api|access|auth)[_-]?(?:key|token)|token|secret)"
+        r"[\"']?\s*[:=]\s*[\"']?[^\s\"'{}]+|\bBearer\s+\S+|\bsk-[\w-]{12,}"
+    ),
+}
+
+
+def _security_issues(root: Path, scan: ProjectScan) -> list[SubmissionIssue]:
+    findings = []
+    for item in scan.files:
+        text = _source_text(root, item)
+        for label, pattern in _SENSITIVE.items():
+            match = pattern.search(text)
+            if match:
+                number = text.count("\n", 0, match.start()) + 1
+                findings.append(SubmissionIssue("风险", label, f"{item.path}:{number}，请核对并脱敏。"))
+    return findings
+
+
+def _style_audit(root: Path, scan: ProjectScan) -> str:
+    try:
+        from detect_ai import copyright_check
+    except ModuleNotFoundError as error:
+        if error.name == "detect_ai":
+            return "未安装 detect-ai，跳过风格体检"
+        return "detect-ai 依赖缺失，风格体检未完成"
+    except ImportError:
+        copyright_check = None
+    try:
+        if copyright_check is not None:
+            preflight_fn = getattr(copyright_check, "preflight", None)
+            if callable(preflight_fn):
+                result = preflight_fn(root)
+                if isinstance(result, dict):
+                    summary = result.get("summary", {})
+                    quality = result.get("quality", {})
+                    findings = result.get("findings", [])
+                    avg = quality.get("average_score") if quality.get("scored_files") else "N/A"
+                    return (
+                        f"detect-ai v0.2.0 前置体检：扫描源码 {summary.get('files_scanned', 0)} 个文件，"
+                        f"非空 {summary.get('nonempty_lines', 0)} 行（建议：{summary.get('recommendation', '待核对')}）；"
+                        f"质量有效文件 {quality.get('scored_files', 0)} 个，均分 {avg}，"
+                        f"人工复核线索 {len(findings)} 条。"
+                    )
+                return str(result)
+            check = getattr(copyright_check, "check_project", None)
+            if callable(check):
+                return str(check(root))
+            if callable(copyright_check):
+                return str(copyright_check(root))
+        from detect_ai.analyzer import Analyzer
+
+        analyzer = Analyzer()
+        rows = []
+        for item in _select_code_material_files(scan):
+            if item.language == "Python":
+                report = analyzer.analyze_source(_source_text(root, item), item.path)
+                result = report.overall_score if report.status == "ok" else report.status
+                rows.append(f"- {item.path}: {result}")
+        return "detect-ai Analyzer\n" + ("\n".join(rows) or "没有可体检的 Python 源码")
+    except (ImportError, AttributeError, OSError, ValueError, RuntimeError, TypeError) as error:
+        return f"detect-ai 风格体检失败（{type(error).__name__}）"
+
+
 def write_material_pack(
     root: str | Path,
     output: str | Path,
@@ -1418,11 +1465,16 @@ def write_material_pack(
     software_category: str = "应用软件",
     browser_url: str = "http://localhost:5173",
     login_account: str = "admin",
-    login_password: str = "123456",
+    login_password: str = "",
     metadata: ProjectMetadata | None = None,
+    pdf: bool = False,
+    duplicates: list[dict[str, str]] | None = None,
+    _scan: ProjectScan | None = None,
 ) -> dict[str, str]:
     root_path = Path(root).resolve()
-    output_path = Path(output).resolve()
+    output_path = _output_path(root_path, output)
+    if output_path.exists() and any(output_path.iterdir()):
+        raise ValueError("Choose an empty output directory to avoid overwriting materials")
     draft_path = output_path / "草稿"
     formal_path = output_path / "正式资料"
     output_path.mkdir(parents=True, exist_ok=True)
@@ -1445,17 +1497,67 @@ def write_material_pack(
         login_account=login_account,
         login_password=login_password,
     )
-    scan = scan_project(root_path, metadata.software_name)
+    scan = _scan or scan_project(root_path, metadata.software_name)
     source_doc = build_source_document(root_path, scan, max_source_lines)
     description = build_software_description(scan, metadata)
-    manual = build_operation_manual(scan, metadata)
+
+    def redact(value: str) -> str:
+        if metadata.login_password:
+            return value.replace(metadata.login_password, "由申请人现场填写/脱敏处理")
+        return value
+
+    manual = redact(build_operation_manual(scan, metadata))
     application_info = build_application_info(scan, metadata)
-    screenshot_checklist = build_screenshot_checklist(scan, metadata)
-    screenshot_guide = build_screenshot_guide(scan, metadata)
+    screenshot_checklist = redact(build_screenshot_checklist(scan, metadata))
+    screenshot_guide = redact(build_screenshot_guide(scan, metadata))
     code_materials = build_code_materials(root_path, scan)
     issues = build_submission_issues(scan, metadata, code_materials)
+    issues.extend(_security_issues(root_path, scan))
+    for duplicate in duplicates or []:
+        detail = f"{duplicate['file']} ↔ {duplicate['project']}/{duplicate['other_file']} ({duplicate['sha256']})"
+        issues.append(SubmissionIssue("风险", "跨项目 SHA-256 重复", detail))
     submission_check = build_submission_check(scan, metadata, code_materials, issues)
+    submission_check += "\n## 五、风格体检\n\n" + _style_audit(root_path, scan) + "\n"
     safe_name = _safe_file_name(scan.project_name)
+
+    written: dict[str, str] = {}
+    pdf_info = None
+    if pdf and code_materials:
+        from .pdf_exporter import export_source_pdf
+
+        selected = _select_code_material_files(scan)
+        destination = formal_path / f"{safe_name}-源程序.pdf"
+        pdf_info = export_source_pdf(
+            destination, scan.project_name, metadata.version,
+            (line for item in selected for line in _source_text(root_path, item).splitlines()),
+            {item.path: item.sha256 for item in selected},
+        )
+        written[f"正式资料/{destination.name}"] = str(destination)
+    public_metadata = asdict(metadata)
+    public_metadata.pop("login_password")
+    if pdf_info:
+        for key in ("first_line", "last_line"):
+            if any(pattern.search(pdf_info[key]) for pattern in _SENSITIVE.values()):
+                pdf_info[key] = "已脱敏"
+    manifest = {
+        "scan": asdict(scan),
+        "metadata": public_metadata,
+        "pdf": pdf_info,
+        "duplicates": duplicates or [],
+        "code_materials": [
+            {"label": part.label, "source_files": part.source_files} for part in code_materials
+        ],
+        "issues": [asdict(issue) for issue in issues],
+    }
+
+    def redact_fields(value):
+        if isinstance(value, dict):
+            return {key: redact_fields(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [redact_fields(item) for item in value]
+        if isinstance(value, str) and not re.fullmatch(r"[a-f0-9]{64}", value):
+            return redact(value)
+        return value
 
     root_files = {
         "00-材料清单.md": _build_checklist(scan, metadata),
@@ -1465,13 +1567,8 @@ def write_material_pack(
         "06-申请信息占位表.md": application_info,
         "07-提交前检查.md": submission_check,
         "manifest.json": json.dumps(
-            {
-                "scan": asdict(scan),
-                "metadata": asdict(metadata),
-                "issues": [asdict(issue) for issue in issues],
-            },
-            ensure_ascii=False,
-            indent=2,
+            redact_fields(manifest) if metadata.login_password else manifest,
+            ensure_ascii=False, indent=2,
         ),
     }
     draft_files = {
@@ -1487,7 +1584,6 @@ def write_material_pack(
         "生成报告.md": _build_report(scan, metadata, code_materials, issues),
     }
 
-    written: dict[str, str] = {}
     for name, content in root_files.items():
         (output_path / name).write_text(content, encoding="utf-8")
         written[name] = str(output_path / name)
@@ -1548,13 +1644,14 @@ def write_batch_material_packs(
     software_category: str = "应用软件",
     browser_url: str = "http://localhost:5173",
     login_account: str = "admin",
-    login_password: str = "123456",
+    login_password: str = "",
     config: str | Path | MaterialConfig | None = None,
+    pdf: bool = False,
 ) -> dict[str, dict[str, str]]:
     root_path = Path(root).resolve()
-    output_path = Path(output).resolve()
+    output_path = _output_path(root_path, output)
     projects = [
-        child for child in sorted(root_path.iterdir()) if _looks_like_project(child)
+        child for child in sorted(root_path.iterdir()) if _include_dir(child, root_path) and _looks_like_project(child)
     ]
     fallback = ProjectMetadata(
         version=version,
@@ -1578,15 +1675,39 @@ def write_batch_material_packs(
         material_config = MaterialConfig(defaults=fallback, projects={})
 
     results: dict[str, dict[str, str]] = {}
-    summary_rows: list[dict[str, str]] = []
+    summary_rows: list[dict[str, Any]] = []
+    scans = {}
+    metadata_by_project = {}
+    by_hash: dict[str, list[tuple[str, str]]] = {}
     for project in projects:
         metadata = _metadata_for_project(project, material_config)
-        target = output_path / _safe_dir_name(metadata.software_name or project.name)
+        metadata_by_project[project] = metadata
+        scans[project] = scan_project(project, metadata.software_name)
+        for item in _select_code_material_files(scans[project]):
+            by_hash.setdefault(item.sha256, []).append((project.name, item.path))
+    for project in projects:
+        metadata = metadata_by_project[project]
+        scan = scans[project]
+        duplicates = [
+            {"file": item.path, "sha256": item.sha256, "project": other, "other_file": filename}
+            for item in _select_code_material_files(scan)
+            for other, filename in by_hash[item.sha256] if other != project.name
+        ]
+        base = _safe_dir_name(metadata.software_name or project.name)
+        target = output_path / base
+        suffix = 1
+        while target.exists() or target.is_symlink():
+            suffix += 1
+            target = output_path / f"{base}-{suffix}"
+        target.mkdir(parents=True)
         results[project.name] = write_material_pack(
             project,
             target,
             max_source_lines=max_source_lines,
             metadata=metadata,
+            pdf=pdf,
+            duplicates=duplicates,
+            _scan=scan,
         )
         manifest_path = Path(results[project.name]["manifest.json"])
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -1598,7 +1719,8 @@ def write_batch_material_packs(
                 "owner": metadata.owner,
                 "completion_date": metadata.completion_date,
                 "files": str(manifest["scan"]["total_files"]),
-                "lines": str(manifest["scan"]["total_lines"]),
+                "lines": str(scan.source_lines),
+                "duplicates": duplicates,
                 "issues": str(len(manifest["issues"])),
                 "output": str(target),
             }
@@ -1606,6 +1728,9 @@ def write_batch_material_packs(
 
     output_path.mkdir(parents=True, exist_ok=True)
     summary_csv = output_path / "批量生成汇总.csv"
+    summary_json = output_path / "批量生成汇总.json"
+    if any(path.is_symlink() or path.resolve().parent != output_path for path in (summary_csv, summary_json)):
+        raise ValueError("Unsafe summary path")
     with summary_csv.open("w", newline="", encoding="utf-8-sig") as handle:
         fieldnames = [
             "project_dir",
@@ -1618,11 +1743,10 @@ def write_batch_material_packs(
             "issues",
             "output",
         ]
-        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(summary_rows)
 
-    summary_json = output_path / "批量生成汇总.json"
     summary_json.write_text(
         json.dumps(summary_rows, ensure_ascii=False, indent=2), encoding="utf-8"
     )

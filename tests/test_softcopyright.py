@@ -126,11 +126,11 @@ def test_material_config_applies_defaults_and_project_metadata(tmp_path):
     assert config.projects["project"].software_name == "配置测试系统"
     assert config.projects["project"].browser_url == "http://localhost:5179"
 
-    project = tmp_path / "project"
+    project = tmp_path / "projects" / "project"
     _write_sample_project(project)
     output = tmp_path / "out"
 
-    write_batch_material_packs(tmp_path, output, config=config)
+    write_batch_material_packs(project.parent, output, config=config)
 
     info = output / "配置测试系统" / "06-申请信息占位表.md"
     assert info.exists()

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-from typing import Optional
 
 from openai import OpenAI
 
@@ -57,10 +56,10 @@ def _build_system_prompt(style: StyleProfile) -> str:
 def humanize_with_ai(
     source: str,
     style: StyleProfile,
-    api_key: Optional[str] = None,
-    base_url: Optional[str] = None,
-    model: Optional[str] = None,
-    provider: Optional[str] = None,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    model: str | None = None,
+    provider: str | None = None,
 ) -> str:
     """Humanize code using an LLM API."""
     provider = (provider or "").lower()
@@ -91,10 +90,7 @@ def humanize_with_ai(
     result = response.choices[0].message.content or source
     # Strip markdown fences if the model added them
     result = result.strip()
-    if result.startswith("```python"):
-        result = result[9:]
-    if result.startswith("```"):
-        result = result[3:]
-    if result.endswith("```"):
-        result = result[:-3]
+    result = result.removeprefix("```python")
+    result = result.removeprefix("```")
+    result = result.removesuffix("```")
     return result.strip()
